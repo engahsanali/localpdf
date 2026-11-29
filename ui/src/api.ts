@@ -53,6 +53,8 @@ export interface Options {
   ranges?: string;
   angle?: number;
   password?: string;
+  level?: "light" | "balanced" | "strong";
+  maxBytes?: number;
 }
 
 export interface ShellStatus {

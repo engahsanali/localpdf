@@ -41,7 +41,7 @@ pub const CLSID_TO_PDF: GUID = GUID::from_u128(0xf4c974e7_f94c_4cb5_9771_cee5a8b
 /// Keep in step with `PDF_ACTIONS` in src-tauri/src/shell/mod.rs.
 const PDF_ACTIONS: &[(&str, &str)] = &[
     ("Convert…", "convert"),
-    ("Compress", "compress"),
+    ("Compress…", "compress"),
     ("Merge selected files", "merge"),
     ("Split / extract pages…", "split"),
     ("Rotate pages…", "rotate"),
@@ -500,7 +500,7 @@ mod tests {
                 got.push(title(slot[0].as_ref().unwrap()));
             }
             assert_eq!(got.len(), PDF_ACTIONS.len());
-            assert_eq!(got[1], "Compress");
+            assert_eq!(got[1], "Compress…");
 
             let mut raw = std::ptr::null_mut();
             DllGetClassObject(&CLSID_TO_PDF, &IClassFactory::IID, &mut raw).ok().unwrap();

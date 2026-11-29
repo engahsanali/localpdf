@@ -7,7 +7,7 @@ Most "free PDF tools" are websites that upload your contracts, bank statements a
 | You want to… | Right-click → |
 |---|---|
 | Combine several PDFs into one | **Merge selected files** |
-| Make a PDF smaller for email | **Compress** |
+| Make a PDF smaller for email | **Compress…** |
 | Pull out some pages, or split a PDF into separate files | **Split / extract pages** |
 | Fix sideways or upside-down pages | **Rotate pages** |
 | Turn a PDF into Word (DOCX), JPG, PNG or text | **Convert** |
@@ -72,7 +72,7 @@ Do this before you drag the app to the Trash. macOS has no uninstall hook, so it
 | Convert | PDFs | Word, PNG, JPEG or text; resolution for images | `name.docx`, `name.txt`, `name.png` (1 page) or a `name (images)` folder |
 | Convert to PDF | Images (PNG, JPEG, TIFF, BMP, GIF, WebP) | One PDF or one per image, only when several are selected | `name.pdf` / `name-combined.pdf` |
 | Convert to PDF | Office (doc, docx, odt, rtf, xls, xlsx, ods, ppt, pptx, odp) | Nothing | `name.pdf` |
-| Compress | PDFs | Nothing (one click) | `name-compressed.pdf` |
+| Compress… | PDFs | Light, Balanced (default), Strong, or Fit under 10 MB for email | `name-compressed.pdf` |
 | Merge selected files | 2+ PDFs | Nothing (one click). Order is by file name, natural sort | `first-merged.pdf` |
 | Split / extract pages | PDFs | Extract pages into one PDF, one PDF per range, or every page | `name-p2-4.pdf`, … or a `name (pages)` folder |
 | Rotate pages | PDFs | 90° right, 180°, 90° left; optional page range | `name-rotated.pdf` |
@@ -102,7 +102,7 @@ Selecting several files in Explorer starts one LocalPDF process per file. The fi
 | [PDFium](https://pdfium.googlesource.com/pdfium/) chromium/7881 | Page rendering (PNG/JPEG), text extraction, PDF to Word | `pdfium.dll` / `libpdfium.dylib` from [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries), checked against a pinned SHA-256 at build time | BSD-3-Clause and Apache-2.0 (third-party notices in `engines/licenses`) |
 | [LibreOffice](https://www.libreoffice.org) 26.8.0 | Word, Excel, PowerPoint and OpenDocument files to PDF | Bundled: the official build, checked against The Document Foundation's published SHA-256, with parts conversion never uses removed (help, galleries, templates, spell dictionaries, Java, Python). Runs as `soffice --headless` with a throwaway profile. Inside `engines\libreoffice` on Windows and `LocalPDF.app/Contents/Resources/LibreOffice.app` on macOS | MPL-2.0 |
 
-Ghostscript isn't included. Its AGPL license and size don't suit a small installer. Compression re-encodes photographic images as JPEG (quality 72, at most 2000 px on the long side), leaves masks, line art and unusual colour spaces alone, recompresses every other stream and packs objects into object streams. If the result isn't at least 3% smaller, LocalPDF says so and writes nothing.
+Ghostscript isn't included. Its AGPL license and size don't suit a small installer. Light uses lossless stream compression and packs objects into object streams. Balanced also re-encodes photos as JPEG at quality 72 and at most 2000 px on the long side. Strong uses quality 55 and at most 1400 px. Masks, line art and unusual colour spaces retain their quality. Fit under 10 MB for email tries Light, Balanced, then Strong and uses the first result below 10 MB. If every preset misses the limit, LocalPDF uses the smallest result and reports that it still misses the limit. If the chosen result is less than 3% smaller than the original, LocalPDF writes nothing. Use `localpdf-cli compress --fit file.pdf` for the same email option from the command line.
 
 **PDF to Word** extracts the text of each page, joins hard-wrapped lines back into paragraphs and starts each PDF page on a new Word page. Pages without a text layer, such as scans and drawings, go in as page images, so nothing goes missing. It doesn't recreate the layout: columns, tables and fonts become plain flowing text.
 
@@ -168,7 +168,7 @@ scripts/            fetch-engines.mjs: pinned, checksummed PDFium download
 Yes. LocalPDF merges, compresses, splits, rotates and converts PDFs offline on Windows and Mac for free. It isn't a full editor: it doesn't edit text or fill forms.
 
 **Can I compress a PDF without uploading it?**
-Yes. Right-click the PDF and choose **Compress**. The smaller copy is saved next to the original, and nothing is uploaded.
+Yes. Right-click the PDF, choose **Compress…**, then select a preset and click **Compress**. LocalPDF saves the smaller copy next to the original when it saves at least 3%. Compression runs locally.
 
 **Can I convert PDF to Word offline?**
 Yes. Choose **Convert → Word**. Text is extracted into an editable DOCX. Scanned pages are added as images, because LocalPDF doesn't do OCR.

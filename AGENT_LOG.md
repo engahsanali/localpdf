@@ -6,3 +6,5 @@ Lines: date | agent | branch | done | next
 2026-11-30 00:24 AWST | codex | feat/context-aware-menu | Phase 1(a) Store visibility implemented and verified (8 shell and 22 core tests); classic static verbs still use Player | Local branch ready for review
 2026-11-30 00:38 AWST | codex | feat/context-aware-menu | Fixed review findings for Explorer retry, deadlines and weak PDF metadata. Shell 11 and core 22 tests passed. | Ready for review. A permanently blocked OS call can hold the single peek slot.
 2026-11-30 00:43 AWST | Grok Bot (executor) | main | Merged PR #1 (feat/context-aware-menu) into engahsanali/localpdf main as 6ae4ea5. Shell tests 11 passed (was 1); core tests still 22 passed. gh switched back to tyreoaustralia. | Phase 1 (b) compression presets
+2026-11-30 00:46 AWST | Grok Bot (executor) | main | Starting Phase 1 (b) compression presets (Light/Balanced/Strong + fit under 10 MB). | Codex implement on feat/compression-presets
+2026-11-30 00:51 AWST | codex | feat/compression-presets | Phase 1(b) dialog, shared fit-under mode and CLI flag verified with 25 core and 11 shell tests | Local review. Native UI smoke test pending.
