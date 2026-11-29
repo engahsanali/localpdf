@@ -8,3 +8,4 @@ Lines: date | agent | branch | done | next
 2026-11-30 00:43 AWST | Grok Bot (executor) | main | Merged PR #1 (feat/context-aware-menu) into engahsanali/localpdf main as 6ae4ea5. Shell tests 11 passed (was 1); core tests still 22 passed. gh switched back to tyreoaustralia. | Phase 1 (b) compression presets
 2026-11-30 00:46 AWST | Grok Bot (executor) | main | Starting Phase 1 (b) compression presets (Light/Balanced/Strong + fit under 10 MB). | Codex implement on feat/compression-presets
 2026-11-30 00:51 AWST | codex | feat/compression-presets | Phase 1(b) dialog, shared fit-under mode and CLI flag verified with 25 core and 11 shell tests | Local review. Native UI smoke test pending.
+2026-11-30 01:00 AWST | codex | feat/compression-presets | Fit review fixed in a1810db. Core 27 and shell 11 reported passing. Three engine-dependent core checks returned early. | Ready for local review. Native UI smoke test pending.
