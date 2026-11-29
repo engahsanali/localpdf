@@ -298,6 +298,105 @@ fn copied_form_actions_target_their_own_renamed_fields() {
 }
 
 #[test]
+fn copied_reset_without_fields_stays_with_its_source_without_renaming() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "a.pdf", 90, "Name", "/Helvetica");
+    let b = fixture(dir.path(), "b.pdf", 180, "Email", "/Helvetica");
+    let source = doc::open(&b, None).unwrap();
+    let action = source.new_dictionary();
+    action.set("/S", source.new_name("/ResetForm"));
+    source
+        .get_page(0)
+        .unwrap()
+        .set("/AA", source.new_dictionary_from([("/O", action)]));
+    fs::write(&b, source.writer().write_to_memory().unwrap()).unwrap();
+
+    let output = dir.path().join("merged.pdf");
+    doc::merge(&[a, b], &output).unwrap();
+    let merged = doc::open(&output, None).unwrap();
+    let reset = dict(&dict(&merged.get_page(2).unwrap(), "/AA"), "/O");
+    let names: Vec<_> = array(&reset, "/Fields")
+        .iter()
+        .map(|field| field.as_string())
+        .collect();
+    assert_eq!(names, ["Email"]);
+}
+
+#[test]
+fn copied_submit_exclusions_become_includes_for_its_own_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "a.pdf", 90, "Group", "/Helvetica");
+    let b = fixture(dir.path(), "b.pdf", 180, "Group", "/Helvetica");
+    let source = doc::open(&b, None).unwrap();
+    let form = dict(&source.get_root().unwrap(), "/AcroForm");
+    let fields = array(&form, "/Fields");
+    let group = QPdfDictionary::from(fields.get(0).unwrap());
+    let children = source.new_array();
+    for name in ["Name", "Phone", "Email"] {
+        let child = indirect(&source);
+        child.set("/T", source.new_string(name));
+        child.set("/Parent", &group);
+        children.push(child);
+    }
+    let name_field = QPdfDictionary::from(children.get(0).unwrap());
+    let widgets = array(&group, "/Kids");
+    for widget in widgets.iter().map(QPdfDictionary::from) {
+        widget.set("/Parent", &name_field);
+    }
+    name_field.set("/Kids", widgets);
+    group.set("/Kids", &children);
+    let submit = source.new_dictionary();
+    submit.set("/S", source.new_name("/SubmitForm"));
+    submit.set("/F", source.new_string("https://example.invalid/form"));
+    submit.set("/Flags", source.new_integer(3));
+    submit.set(
+        "/Fields",
+        source.new_array_from([source.new_string("Group.Name"), children.get(1).unwrap()]),
+    );
+    source
+        .get_page(0)
+        .unwrap()
+        .set("/AA", source.new_dictionary_from([("/O", submit)]));
+    let reset = source.new_dictionary();
+    reset.set("/S", source.new_name("/ResetForm"));
+    reset.set("/Flags", source.new_integer(1));
+    let exclude_all = source.new_array_from([source.new_string("Group")]);
+    reset.set("/Fields", &exclude_all);
+    let empty_submit = source.new_dictionary();
+    empty_submit.set("/S", source.new_name("/SubmitForm"));
+    empty_submit.set("/F", source.new_string("https://example.invalid/form"));
+    empty_submit.set("/Flags", source.new_integer(1));
+    empty_submit.set("/Fields", exclude_all);
+    reset.set("/Next", empty_submit);
+    source
+        .get_page(1)
+        .unwrap()
+        .set("/AA", source.new_dictionary_from([("/O", reset)]));
+    fs::write(&b, source.writer().write_to_memory().unwrap()).unwrap();
+
+    let output = dir.path().join("merged.pdf");
+    doc::merge(&[a, b], &output).unwrap();
+    let merged = doc::open(&output, None).unwrap();
+    let submit = dict(&dict(&merged.get_page(2).unwrap(), "/AA"), "/O");
+    assert_eq!(QPdfScalar::from(submit.get("/Flags").unwrap()).as_i64(), 2);
+    let names: Vec<_> = array(&submit, "/Fields")
+        .iter()
+        .map(|field| field.as_string())
+        .collect();
+    assert_eq!(names, ["Group_2.Email"]);
+    let reset = dict(&dict(&merged.get_page(3).unwrap(), "/AA"), "/O");
+    assert_eq!(QPdfScalar::from(reset.get("/Flags").unwrap()).as_i64(), 0);
+    assert!(array(&reset, "/Fields").is_empty());
+    let empty_submit = dict(&reset, "/Next");
+    assert_eq!(
+        QPdfScalar::from(empty_submit.get("/Flags").unwrap()).as_i64(),
+        0
+    );
+    assert!(array(&empty_submit, "/Fields").is_empty());
+    assert!(empty_submit.get("/F").unwrap().as_string().is_empty());
+}
+
+#[test]
 fn invalid_merge_orders_write_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let a = fixture(dir.path(), "a.pdf", 0, "Name", "/Helvetica");

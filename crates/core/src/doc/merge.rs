@@ -346,23 +346,28 @@ fn merge_forms(
         })
         .collect();
     for (index, (source, mut actions)) in forms.iter().zip(action_sources).enumerate() {
-        let Some(source) = source else { continue };
         // XFA uses document-wide XML and scripts. The AcroForm fields alone cannot preserve it.
-        if source.has("/XFA") {
+        if source.as_ref().is_some_and(|source| source.has("/XFA")) {
             return Err(LpError::MergeFailed {
                 path: inputs[index].clone(),
                 reason: "it contains an XFA form. Merging XFA forms isn't supported.".into(),
             });
         }
-        let Some(source_fields) = array(source, "/Fields") else {
+        let (Some(source), Some(source_fields)) = (
+            source,
+            source.as_ref().and_then(|source| array(source, "/Fields")),
+        ) else {
+            rewrite_form_actions(out, actions, &HashMap::new(), &[]);
             continue;
         };
         let aliases = merge_resources(out, source, &resources);
         let mut local_names = HashMap::new();
+        let mut copied_fields = Vec::new();
         let mut seen = HashSet::new();
         for field in source_fields.iter().filter_map(|field| dictionary(Some(field))) {
+            let original_name = field_name(&field);
             let copy = QPdfDictionary::from(import(out, field.into()));
-            if let Some(original) = field_name(&copy) {
+            if let Some(original) = original_name.as_ref() {
                 let unique = local_names.entry(original.clone()).or_insert_with(|| {
                     if used_names.insert(original.clone()) {
                         return original.clone();
@@ -372,7 +377,7 @@ fn merge_forms(
                         .find(|candidate| !reserved_names.contains(candidate) && used_names.insert(candidate.clone()))
                         .expect("unbounded field suffixes")
                 });
-                if *unique != original {
+                if unique != original {
                     copy.set("/T", out.new_utf8_string(unique));
                 }
             }
@@ -405,6 +410,7 @@ fn merge_forms(
                 }
             }
             actions.push(copy.as_object().clone());
+            copied_fields.push((QPdfDictionary::from(copy.as_object().clone()), original_name));
             fields.push(copy);
         }
         if let Some(order) = array(source, "/CO") {
@@ -415,9 +421,7 @@ fn merge_forms(
             }
         }
         local_names.retain(|original, unique| original != unique);
-        if !local_names.is_empty() {
-            rewrite_form_actions(out, actions, &local_names);
-        }
+        rewrite_form_actions(out, actions, &local_names, &copied_fields);
         if source
             .get("/NeedAppearances")
             .is_some_and(|value| value.get_type() == QPdfObjectType::Boolean && value.as_bool())
@@ -443,7 +447,12 @@ fn merge_forms(
     Ok(())
 }
 
-fn rewrite_form_actions(out: &QPdf, mut pending: Vec<QPdfObject>, names: &HashMap<String, String>) {
+fn rewrite_form_actions(
+    out: &QPdf,
+    mut pending: Vec<QPdfObject>,
+    names: &HashMap<String, String>,
+    source_fields: &[(QPdfDictionary, Option<String>)],
+) {
     let mut seen = HashSet::new();
     while let Some(object) = pending.pop() {
         if object.is_indirect() && !seen.insert(id(&object)) {
@@ -462,22 +471,106 @@ fn rewrite_form_actions(out: &QPdf, mut pending: Vec<QPdfObject>, names: &HashMa
         if ["/Page", "/Pages", "/Catalog"].iter().any(|kind| name(&dict, "/Type", kind)) {
             continue;
         }
-        if let Some(mut fields) =
-            array(&dict, "/Fields").filter(|_| name(&dict, "/S", "/ResetForm") || name(&dict, "/S", "/SubmitForm"))
-        {
-            for index in 0..fields.len() {
-                let entry = fields.get(index).expect("field array index in bounds");
+        let submit = name(&dict, "/S", "/SubmitForm");
+        if submit || name(&dict, "/S", "/ResetForm") {
+            rewrite_field_scope(out, &dict, names, source_fields, submit);
+        }
+        // /DR may already point to the shared form resources.
+        pending.extend(dict.keys_bytes().iter().filter(|key| *key != b"/DR").filter_map(|key| dict.get_bytes(key)));
+    }
+}
+
+fn rewrite_field_scope(
+    out: &QPdf,
+    action: &QPdfDictionary,
+    names: &HashMap<String, String>,
+    source_fields: &[(QPdfDictionary, Option<String>)],
+    submit: bool,
+) {
+    let fields = array(action, "/Fields");
+    let flags = action
+        .get("/Flags")
+        .filter(|value| value.get_type() == QPdfObjectType::Integer)
+        .map_or(0, |value| QPdfScalar::from(value).as_i64());
+    if let Some(fields) = fields.as_ref().filter(|_| flags & 1 == 0) {
+        if !names.is_empty() {
+            // An Include and an Exclude action may share the same indirect array.
+            let remapped = out.new_array_from(fields.iter().map(|entry| {
                 if entry.get_type() == QPdfObjectType::String {
                     let field = entry.as_string();
                     let (root, suffix) = field.split_at(field.find('.').unwrap_or(field.len()));
                     if let Some(unique) = names.get(root) {
-                        fields.set(index, out.new_utf8_string(&format!("{unique}{suffix}")));
+                        return out.new_utf8_string(&format!("{unique}{suffix}"));
                     }
                 }
+                entry
+            }));
+            action.set("/Fields", remapped);
+        }
+        return;
+    }
+
+    let mut excluded_names = HashSet::new();
+    let mut excluded_ids = HashSet::new();
+    for entry in fields.iter().flat_map(|fields| fields.iter()) {
+        if entry.get_type() == QPdfObjectType::String {
+            excluded_names.insert(entry.as_string());
+        } else if entry.is_indirect() {
+            excluded_ids.insert(id(&entry));
+        }
+    }
+    let included = out.new_array();
+    let mut seen = HashSet::new();
+    let mut pending: Vec<_> = source_fields
+        .iter()
+        .rev()
+        .map(|(field, original)| {
+            (
+                QPdfDictionary::from(field.as_object().clone()),
+                original.clone().unwrap_or_default(),
+                field_name(field).unwrap_or_default(),
+            )
+        })
+        .collect();
+    // List terminal fields so including a parent cannot re-include an excluded child.
+    while let Some((field, original, merged)) = pending.pop() {
+        if (field.is_indirect() && (!seen.insert(id(&field)) || excluded_ids.contains(&id(&field))))
+            || excluded_names.contains(&original)
+        {
+            continue;
+        }
+        let children: Vec<_> = array(&field, "/Kids")
+            .iter()
+            .flat_map(|kids| kids.iter())
+            .filter_map(|child| dictionary(Some(child)))
+            .filter(|child| {
+                child.has("/T") || child.has("/Kids") || !name(child, "/Subtype", "/Widget")
+            })
+            .collect();
+        if children.is_empty() {
+            if merged.is_empty() {
+                included.push(&field);
+            } else {
+                included.push(out.new_utf8_string(&merged));
             }
         }
-        // /DR may already point to the shared form resources.
-        pending.extend(dict.keys_bytes().iter().filter(|key| *key != b"/DR").filter_map(|key| dict.get_bytes(key)));
+        for child in children.into_iter().rev() {
+            let partial = field_name(&child);
+            let qualify = |parent: &str| match partial.as_deref() {
+                Some(partial) if !parent.is_empty() => format!("{parent}.{partial}"),
+                Some(partial) => partial.to_owned(),
+                None => parent.to_owned(),
+            };
+            pending.push((child, qualify(&original), qualify(&merged)));
+        }
+    }
+    if submit && included.is_empty() {
+        // PDFium treats an empty SubmitForm list as a request to submit the whole form.
+        action.set("/F", out.new_string(""));
+    }
+    action.set("/Fields", included);
+    if flags & 1 != 0 {
+        action.set("/Flags", out.new_integer(flags & !1));
     }
 }
 
