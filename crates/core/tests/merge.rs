@@ -1,0 +1,265 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use localpdf_core::{Action, MergePage, Options, doc, plan, run};
+use qpdf::{QPdf, QPdfArray, QPdfDictionary, QPdfObjectLike, QPdfScalar};
+
+fn dict(parent: &QPdfDictionary, key: &str) -> QPdfDictionary {
+    QPdfDictionary::from(parent.get(key).unwrap())
+}
+
+fn array(parent: &QPdfDictionary, key: &str) -> QPdfArray {
+    QPdfArray::from(parent.get(key).unwrap())
+}
+
+fn indirect(doc: &QPdf) -> QPdfDictionary {
+    QPdfDictionary::from(doc.new_dictionary().into_indirect())
+}
+
+fn fixture(dir: &Path, name: &str, mark: i64, field_name: &str, font: &str) -> PathBuf {
+    let doc = QPdf::empty();
+    let root = doc.get_root().unwrap();
+    for number in 1..=2 {
+        let page = indirect(&doc);
+        page.set("/Type", doc.new_name("/Page"));
+        page.set("/MediaBox", doc.new_array_from([0, 0, 200, 200].map(|v| doc.new_integer(v).into())));
+        page.set("/Rotate", doc.new_integer(mark + 90 * (number - 1)));
+        doc.add_page(page, false).unwrap();
+    }
+    let pages = doc.get_pages().unwrap();
+
+    let outlines = indirect(&doc);
+    outlines.set("/Type", doc.new_name("/Outlines"));
+    outlines.set("/Count", doc.new_integer(1));
+    root.set("/Outlines", &outlines);
+    let parent = indirect(&doc);
+    parent.set("/Title", doc.new_utf8_string(name));
+    parent.set("/Dest", doc.new_array_from([pages[1].as_object().clone(), doc.new_name("/Fit")]));
+    parent.set("/Parent", &outlines);
+    parent.set("/Count", doc.new_integer(-1));
+    outlines.set("/First", &parent);
+    outlines.set("/Last", &parent);
+    let child = indirect(&doc);
+    child.set("/Title", doc.new_utf8_string("First page"));
+    child.set("/Parent", &parent);
+    parent.set("/First", &child);
+    parent.set("/Last", &child);
+    let action = doc.new_dictionary();
+    action.set("/S", doc.new_name("/GoTo"));
+    let destination = doc.new_array_from([
+        pages[0].as_object().clone(),
+        doc.new_name("/XYZ"),
+        doc.new_integer(10).into(),
+        doc.new_null(),
+        doc.new_null(),
+    ]);
+    if mark == 0 {
+        action.set("/D", doc.new_name("/Start"));
+        root.set("/Dests", doc.new_dictionary_from([("/Start", destination)]));
+    } else {
+        action.set("/D", doc.new_string("Start"));
+        let leaf =
+            doc.new_dictionary_from([("/Names", doc.new_array_from([doc.new_string("Start"), destination.into()]))]);
+        let tree = doc.new_dictionary_from([("/Kids", doc.new_array_from([leaf.into()]))]);
+        root.set("/Names", doc.new_dictionary_from([("/Dests", tree)]));
+    }
+    child.set("/A", action);
+
+    let field = indirect(&doc);
+    field.set("/T", doc.new_utf8_string(field_name));
+    field.set("/FT", doc.new_name("/Tx"));
+    field.set("/V", doc.new_utf8_string(name));
+    let widgets = doc.new_array();
+    for page in &pages {
+        let widget = indirect(&doc);
+        widget.set("/Subtype", doc.new_name("/Widget"));
+        widget.set("/Type", doc.new_name("/Annot"));
+        widget.set("/Rect", doc.new_array_from([20, 20, 120, 40].map(|v| doc.new_integer(v).into())));
+        widget.set("/Parent", &field);
+        widget.set("/P", page);
+        page.set("/Annots", doc.new_array_from([widget.as_object().clone()]));
+        widgets.push(widget);
+    }
+    field.set("/Kids", widgets);
+    let font = doc.new_dictionary_from([
+        ("/Type", doc.new_name("/Font")),
+        ("/Subtype", doc.new_name("/Type1")),
+        ("/BaseFont", doc.new_name(font)),
+    ]);
+    let fonts = doc.new_dictionary_from([("/F1", font.into_indirect())]);
+    let form = doc.new_dictionary();
+    form.set("/Fields", doc.new_array_from([field.as_object().clone()]));
+    form.set("/CO", doc.new_array_from([field.into()]));
+    form.set("/DR", doc.new_dictionary_from([("/Font", fonts)]));
+    form.set("/DA", doc.new_string("/F#31 12 Tf 0 g"));
+    form.set("/NeedAppearances", doc.new_bool(true));
+    root.set("/AcroForm", form.into_indirect());
+
+    let path = dir.join(name);
+    fs::write(&path, doc.writer().write_to_memory().unwrap()).unwrap();
+    path
+}
+
+fn page(file: &Path, page: u32) -> MergePage {
+    MergePage { file: file.to_owned(), page }
+}
+
+fn rotation(page: &QPdfDictionary) -> i64 {
+    QPdfScalar::from(page.get("/Rotate").unwrap()).as_i64()
+}
+
+fn assert_reference(actual: &impl QPdfObjectLike, expected: &impl QPdfObjectLike) {
+    assert!(actual.is_indirect(), "{actual:?}", actual = actual.as_object());
+    assert_eq!((actual.get_id(), actual.get_generation()), (expected.get_id(), expected.get_generation()));
+}
+
+fn assert_outline(parent: &QPdfDictionary, title: &str, first_page: &QPdfDictionary, second_page: &QPdfDictionary) {
+    assert_eq!(parent.get("/Title").unwrap().as_string(), title);
+    let destination = array(parent, "/Dest");
+    assert_reference(&destination.get(0).unwrap(), second_page);
+    assert_eq!(destination.get(1).unwrap().as_name(), "/Fit");
+    assert_eq!(QPdfScalar::from(parent.get("/Count").unwrap()).as_i64(), -1);
+    let child = dict(parent, "/First");
+    assert_reference(&child, &dict(parent, "/Last"));
+    assert_reference(&dict(&child, "/Parent"), parent);
+    assert!(child.get("/Next").is_none());
+    let destination = array(&dict(&child, "/A"), "/D");
+    assert_reference(&destination.get(0).unwrap(), first_page);
+    assert_eq!(destination.get(1).unwrap().as_name(), "/XYZ");
+    assert_eq!(QPdfScalar::from(destination.get(2).unwrap()).as_i64(), 10);
+    assert_eq!(destination.get(3).unwrap().get_type(), qpdf::QPdfObjectType::Null);
+}
+
+fn assert_field(
+    field: &QPdfDictionary,
+    fonts: &QPdfDictionary,
+    name: &str,
+    label: &str,
+    font: &str,
+    pages: [&QPdfDictionary; 2],
+) {
+    assert_eq!(field.get("/T").unwrap().as_string(), name);
+    assert_eq!(field.get("/FT").unwrap().as_name(), "/Tx");
+    assert_eq!(field.get("/V").unwrap().as_string(), label);
+    let da = field.get("/DA").unwrap().as_string();
+    let font_name = da.split_whitespace().next().unwrap().replace("#31", "1");
+    assert_eq!(dict(fonts, &font_name).get("/BaseFont").unwrap().as_name(), font);
+    let kids = array(field, "/Kids");
+    assert_eq!(kids.len(), pages.len());
+    for (page, widget) in pages.into_iter().zip(kids.iter()) {
+        assert_reference(&array(page, "/Annots").get(0).unwrap(), &widget);
+        let widget = QPdfDictionary::from(widget);
+        assert_reference(&dict(&widget, "/P"), page);
+        assert_reference(&dict(&widget, "/Parent"), field);
+    }
+}
+
+fn check_merge(custom: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "part 2.pdf", 0, "Name", "/Helvetica");
+    let b = fixture(dir.path(), "part 10.pdf", 180, if custom { "Name" } else { "Email" }, "/Courier");
+    let original_a = fs::read(&a).unwrap();
+    let original_b = fs::read(&b).unwrap();
+    let plan = plan(Action::Merge, &[b.clone(), a.clone()]).unwrap();
+    assert!(plan.needs_input);
+    let opts = Options {
+        merge_order: custom.then(|| vec![page(&b, 2), page(&a, 2), page(&b, 1), page(&a, 1)]),
+        ..Options::default()
+    };
+    let result = run(&plan, &opts, &mut |_| {});
+    assert!(result.failures.is_empty(), "{:?}", result.failures);
+    let expected = if custom { "part 10-merged.pdf" } else { "part 2-merged.pdf" };
+    assert_eq!(result.outputs, [dir.path().join(expected)]);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    assert_eq!(fs::read(a).unwrap(), original_a);
+    assert_eq!(fs::read(b).unwrap(), original_b);
+
+    let merged = doc::open(&result.outputs[0], None).unwrap();
+    let pages = merged.get_pages().unwrap();
+    let rotations: Vec<_> = pages.iter().map(rotation).collect();
+    let (a_pages, b_pages) = if custom {
+        assert_eq!(rotations, [270, 90, 180, 0]);
+        ([&pages[3], &pages[1]], [&pages[2], &pages[0]])
+    } else {
+        assert_eq!(rotations, [0, 90, 180, 270]);
+        ([&pages[0], &pages[1]], [&pages[2], &pages[3]])
+    };
+    let root = merged.get_root().unwrap();
+    let outlines = dict(&root, "/Outlines");
+    let first = dict(&outlines, "/First");
+    let second = dict(&first, "/Next");
+    assert_reference(&dict(&second, "/Prev"), &first);
+    assert_reference(&dict(&outlines, "/Last"), &second);
+    assert!(second.get("/Next").is_none());
+    assert_outline(&first, "part 2.pdf", a_pages[0], a_pages[1]);
+    assert_outline(&second, "part 10.pdf", b_pages[0], b_pages[1]);
+    let form = dict(&root, "/AcroForm");
+    let fonts = dict(&dict(&form, "/DR"), "/Font");
+    let fields = array(&form, "/Fields");
+    let calculation_order = array(&form, "/CO");
+    assert_eq!(fields.len(), 2);
+    let fields: Vec<_> = fields.iter().map(QPdfDictionary::from).collect();
+    assert_field(&fields[0], &fonts, "Name", "part 2.pdf", "/Helvetica", a_pages);
+    let second_name = if custom { "Name_2" } else { "Email" };
+    assert_field(&fields[1], &fonts, second_name, "part 10.pdf", "/Courier", b_pages);
+    for (field, referenced) in fields.iter().zip(calculation_order.iter()) {
+        assert_reference(field, &referenced);
+    }
+    fields[0].set("/V", merged.new_string("Changed"));
+    let written = merged.writer().write_to_memory().unwrap();
+    let reopened = QPdf::read_from_memory(written).unwrap();
+    let form = dict(&reopened.get_root().unwrap(), "/AcroForm");
+    let fields: Vec<_> = array(&form, "/Fields").iter().map(QPdfDictionary::from).collect();
+    assert_eq!(fields[0].get("/V").unwrap().as_string(), "Changed");
+    assert_eq!(fields[1].get("/V").unwrap().as_string(), "part 10.pdf");
+}
+
+#[test]
+fn default_merge_preserves_bookmarks_and_form_fields() {
+    check_merge(false);
+}
+
+#[test]
+fn custom_merge_remaps_bookmarks_and_keeps_colliding_fields_independent() {
+    check_merge(true);
+}
+
+#[test]
+fn invalid_merge_orders_write_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "a.pdf", 0, "Name", "/Helvetica");
+    let b = fixture(dir.path(), "b.pdf", 180, "Name", "/Helvetica");
+    let plan = plan(Action::Merge, &[b.clone(), a.clone()]).unwrap();
+    let valid = [page(&a, 1), page(&a, 2), page(&b, 1)];
+    let unknown = dir.path().join("unknown.pdf");
+    for order in [
+        vec![],
+        valid.to_vec(),
+        [valid.to_vec(), vec![page(&a, 1)]].concat(),
+        [valid.to_vec(), vec![page(&b, 0)]].concat(),
+        [valid.to_vec(), vec![page(&b, 3)]].concat(),
+        [valid.to_vec(), vec![page(&unknown, 1)]].concat(),
+    ] {
+        let report = run(&plan, &Options { merge_order: Some(order), ..Options::default() }, &mut |_| {});
+        assert!(report.outputs.is_empty());
+        assert!(report.failures[0].message.contains("exactly once"));
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn cli_keep_order_keeps_argument_order_and_rejects_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "part 2.pdf", 0, "Name", "/Helvetica");
+    let b = fixture(dir.path(), "part 10.pdf", 180, "Name", "/Helvetica");
+    let cli = env!("CARGO_BIN_EXE_localpdf-cli");
+    let result = Command::new(cli).args(["merge", "--keep-order"]).args([&b, &a]).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+    let merged = doc::open(&dir.path().join("part 10-merged.pdf"), None).unwrap();
+    assert_eq!(merged.get_pages().unwrap().iter().map(rotation).collect::<Vec<_>>(), [180, 270, 0, 90]);
+    let result = Command::new(cli).args(["merge", "--keep-order"]).args([&b, &a, &b]).output().unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("exactly once"));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}

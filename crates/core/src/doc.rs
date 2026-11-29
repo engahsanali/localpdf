@@ -2,7 +2,7 @@
 //! (qpdf-sys "vendored"): merge, split, rotate, encrypt, decrypt, compress.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use qpdf::{
     EncryptionParams, EncryptionParamsR6, ObjectStreamMode, PrintPermission, QPdf, QPdfArray,
@@ -72,40 +72,10 @@ pub fn inspect(path: &Path) -> Result<PdfInfo> {
     }
 }
 
-// ---------------------------------------------------------------- merge
+mod merge;
 
-pub fn merge(inputs: &[PathBuf], target: &Path) -> Result<u32> {
-    if inputs.len() < 2 {
-        return Err(LpError::Invalid("Select at least two PDFs to merge.".into()));
-    }
-    let out = QPdf::empty();
-    let mut total = 0;
-    for path in inputs {
-        let src = open(path, None).map_err(|e| match e {
-            LpError::Encrypted(p) => LpError::MergeFailed {
-                path: p,
-                reason: "it's password-protected. Unlock it first.".into(),
-            },
-            LpError::Damaged { path, .. } => LpError::MergeFailed {
-                path,
-                reason: "it's damaged or not a PDF.".into(),
-            },
-            other => other,
-        })?;
-        let pages = src.get_pages().map_err(engine)?;
-        for page in pages {
-            out.add_page(&page, false).map_err(|e| LpError::MergeFailed {
-                path: path.clone(),
-                reason: format!("a page couldn't be copied ({e})."),
-            })?;
-            total += 1;
-        }
-    }
-    save(&out, target, |w| {
-        w.object_stream_mode(ObjectStreamMode::Generate);
-    })?;
-    Ok(total)
-}
+pub use merge::merge;
+pub(crate) use merge::merge_selection;
 
 // ---------------------------------------------------------------- split / extract
 

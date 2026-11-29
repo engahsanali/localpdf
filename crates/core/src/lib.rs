@@ -14,6 +14,7 @@ pub mod ranges;
 pub mod render;
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,14 @@ pub struct Options {
     pub level: Option<CompressLevel>,
     /// Fit under this byte count by trying all presets as needed. Overrides `level`.
     pub max_bytes: Option<u64>,
+    /// Complete permutation of the selected PDFs' pages.
+    pub merge_order: Option<Vec<MergePage>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergePage {
+    pub file: PathBuf,
+    pub page: u32,
 }
 
 /// What the dialog needs to know before anything runs.
@@ -271,11 +280,13 @@ pub fn plan(action: Action, paths: &[PathBuf]) -> Result<Plan> {
         }
         Action::Compress => true,
         Action::Merge => {
+            let mut seen = HashSet::new();
+            files.retain(|file| seen.insert(file.path.clone()));
             if files.len() < 2 {
                 return Err(LpError::Invalid("Select two or more PDFs to merge them.".into()));
             }
             files.sort_by(|a, b| natural_cmp(&a.name, &b.name));
-            false
+            true
         }
         Action::Unlock => {
             if files.iter().all(|f| !f.encrypted) {
@@ -311,9 +322,8 @@ pub fn run(plan: &Plan, opts: &Options, progress: &mut dyn FnMut(Progress)) -> R
         Action::Merge => {
             progress(Progress { done: 0, total: 1, label: format!("{} PDFs", files.len()) });
             let paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
-            let target = naming::sibling(&paths[0], "merged", "pdf");
-            match doc::merge(&paths, &target) {
-                Ok(pages) => {
+            match doc::merge_selection(&paths, opts.merge_order.as_deref()) {
+                Ok((pages, target)) => {
                     report.notes.push(format!("{} files, {pages} pages", paths.len()));
                     report.outputs.push(target);
                 }
