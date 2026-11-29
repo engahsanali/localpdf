@@ -45,6 +45,11 @@ export interface JobView {
   report: Report | null;
 }
 
+export interface MergePage {
+  file: string;
+  page: number;
+}
+
 export interface Options {
   target?: "png" | "jpeg" | "docx" | "txt" | "pdf";
   dpi?: number;
@@ -55,6 +60,7 @@ export interface Options {
   password?: string;
   level?: "light" | "balanced" | "strong";
   maxBytes?: number;
+  mergeOrder?: MergePage[];
 }
 
 export interface ShellStatus {

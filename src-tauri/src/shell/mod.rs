@@ -19,7 +19,7 @@ use windows as platform;
 pub const PDF_ACTIONS: &[(&str, &str, &str)] = &[
     ("convert", "Convert…", "convert"),
     ("compress", "Compress…", "compress"),
-    ("merge", "Merge selected files", "merge"),
+    ("merge", "Merge selected files…", "merge"),
     ("split", "Split / extract pages…", "split"),
     ("rotate", "Rotate pages…", "rotate"),
     ("unlock", "Unlock…", "unlock"),

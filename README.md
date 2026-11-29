@@ -6,7 +6,7 @@ Most "free PDF tools" are websites that upload your contracts, bank statements a
 
 | You want to… | Right-click → |
 |---|---|
-| Combine several PDFs into one | **Merge selected files** |
+| Combine several PDFs into one | **Merge selected files…** |
 | Make a PDF smaller for email | **Compress…** |
 | Pull out some pages, or split a PDF into separate files | **Split / extract pages** |
 | Fix sideways or upside-down pages | **Rotate pages** |
@@ -73,7 +73,7 @@ Do this before you drag the app to the Trash. macOS has no uninstall hook, so it
 | Convert to PDF | Images (PNG, JPEG, TIFF, BMP, GIF, WebP) | One PDF or one per image, only when several are selected | `name.pdf` / `name-combined.pdf` |
 | Convert to PDF | Office (doc, docx, odt, rtf, xls, xlsx, ods, ppt, pptx, odp) | Nothing | `name.pdf` |
 | Compress… | PDFs | Light, Balanced (default), Strong, or Fit under 10 MB for email | `name-compressed.pdf` |
-| Merge selected files | 2+ PDFs | Nothing (one click). Order is by file name, natural sort | `first-merged.pdf` |
+| Merge selected files… | 2+ PDFs | Page order. Starts in natural file-name order | `first-merged.pdf` (named for the first page's source) |
 | Split / extract pages | PDFs | Extract pages into one PDF, one PDF per range, or every page | `name-p2-4.pdf`, … or a `name (pages)` folder |
 | Rotate pages | PDFs | 90° right, 180°, 90° left; optional page range | `name-rotated.pdf` |
 | Unlock | Password-protected PDFs | The file's password | `name-unlocked.pdf` |
@@ -174,7 +174,7 @@ Yes. Right-click the PDF, choose **Compress…**, then select a preset and click
 Yes. Choose **Convert → Word**. Text is extracted into an editable DOCX. Scanned pages are added as images, because LocalPDF doesn't do OCR.
 
 **How do I merge PDFs on Windows or Mac without installing Acrobat?**
-Select the PDFs, right-click, and choose **Merge selected files**. They're combined in file-name order.
+Select the PDFs, right-click, and choose **Merge selected files…**. The page list starts in natural file-name order. Drag pages or use the up and down buttons, then select **Merge**. The CLI also defaults to natural file-name order. Use `localpdf-cli merge --keep-order cover.pdf body.pdf` to merge whole files in the order given.
 
 **Can it remove a PDF password?**
 Only if you know the password. **Unlock** saves an unprotected copy; it doesn't crack passwords.
@@ -184,4 +184,4 @@ Yes, completely. LocalPDF contains no networking code.
 
 ## Not included
 
-No visual editor, OCR, audio or video conversion, Linux file-manager integration, cloud sync, accounts or analytics. Merging keeps pages but drops bookmarks and form fields. Multi-page TIFFs and animated GIFs convert their first frame only.
+No visual editor, OCR, audio or video conversion, Linux file-manager integration, cloud sync, accounts or analytics. Merge preserves bookmarks and standard AcroForm fields. XFA forms are unsupported, and existing digital signatures cannot authenticate the merged file. Multi-page TIFFs and animated GIFs convert their first frame only.
