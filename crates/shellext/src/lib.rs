@@ -24,6 +24,7 @@ use windows::core::{implement, Error, Interface, Ref, Result, BOOL, GUID, HRESUL
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_NOTIMPL, E_POINTER, HINSTANCE, S_FALSE, S_OK,
 };
+use windows::Win32::System::Com::Urlmon::E_PENDING;
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
@@ -76,11 +77,18 @@ fn dup(s: &str) -> Result<PWSTR> {
 }
 
 /// File-system paths of the selected items (virtual items are skipped).
-fn selected_paths(items: &IShellItemArray) -> Result<Vec<String>> {
+/// A provider call can block, so the deadline only stops further calls.
+fn selected_paths(items: &IShellItemArray, count: u32, deadline: Option<Instant>) -> Result<Vec<String>> {
     let mut out = Vec::new();
     unsafe {
-        for i in 0..items.GetCount()? {
+        for i in 0..count {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                break;
+            }
             let item = items.GetItemAt(i)?;
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                break;
+            }
             if let Ok(p) = item.GetDisplayName(SIGDN_FILESYSPATH) {
                 out.push(p.to_string().unwrap_or_default());
                 CoTaskMemFree(Some(p.0 as *const c_void));
@@ -103,34 +111,36 @@ fn hide_action(action: &str, count: u32, passwords: &[Option<bool>]) -> bool {
     }
 }
 
-fn hide_password_action(action: &str, count: u32, items: &IShellItemArray) -> Option<bool> {
+fn hide_password_action(action: &str, items: &IShellItemArray) -> Option<bool> {
     // Explorer may truncate larger selections. Also cap all I/O per menu query.
     const MAX_ITEMS: u32 = 8;
     const BUDGET: Duration = Duration::from_millis(30);
+    let deadline = Instant::now() + BUDGET;
+    let count = unsafe { items.GetCount() }.ok()?;
     if count == 0 || count > MAX_ITEMS {
         return None;
     }
-    let deadline = Instant::now() + BUDGET;
-    let paths = selected_paths(items).ok()?;
-    if paths.len() != count as usize || Instant::now() >= deadline {
-        return None;
-    }
-    // Synchronous file reads can outlive the deadline even on a local drive.
-    // Wait only for the remaining budget and allow at most one such worker in
-    // the surrogate, so a hung disk cannot hold up Explorer or pile up threads.
+    // Bound the worker wait and keep one slot. A permanently stuck synchronous
+    // OS call can occupy it until the surrogate exits. Releasing the slot on
+    // timeout would leak workers, and synchronous I/O cancellation is not
+    // guaranteed. Subsequent queries keep both commands visible while busy.
     static PEEK_RUNNING: AtomicBool = AtomicBool::new(false);
     if PEEK_RUNNING.swap(true, Ordering::AcqRel) {
         return None;
     }
-    let (send, receive) = mpsc::channel();
-    let worker = std::thread::Builder::new().spawn(move || {
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                PEEK_RUNNING.store(false, Ordering::Release);
-            }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PEEK_RUNNING.store(false, Ordering::Release);
         }
-        let reset = Reset;
+    }
+    let reset = Reset;
+    let paths = selected_paths(items, count, Some(deadline)).ok()?;
+    if paths.len() != count as usize || Instant::now() >= deadline {
+        return None;
+    }
+    let (send, receive) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || {
         let states: Vec<_> = paths.iter().map(|path| {
             let path = Path::new(path);
             if Instant::now() >= deadline
@@ -142,18 +152,33 @@ fn hide_password_action(action: &str, count: u32, items: &IShellItemArray) -> Op
         }).collect();
         drop(reset);
         let _ = send.send(states);
-    });
-    if worker.is_err() {
-        PEEK_RUNNING.store(false, Ordering::Release);
-        return None;
+    }).ok()?;
+    wait_for_peek(deadline, |remaining| {
+        let states = receive.recv_timeout(remaining).ok()?;
+        Some(hide_action(action, count, &states))
+    })
+}
+
+fn wait_for_peek(deadline: Instant, receive: impl FnOnce(Duration) -> Option<bool>) -> Option<bool> {
+    let hidden = receive(deadline.checked_duration_since(Instant::now())?)?;
+    (Instant::now() < deadline).then_some(hidden)
+}
+
+fn command_state(hidden: bool) -> u32 {
+    if hidden { ECS_HIDDEN.0 as u32 } else { ECS_ENABLED.0 as u32 }
+}
+
+fn password_command_state(ok_to_be_slow: BOOL, peek: impl FnOnce() -> Option<bool>) -> Result<u32> {
+    // Ask Explorer to retry on a background thread, as in ExplorerCommandVerb.
+    if !ok_to_be_slow.as_bool() {
+        return Err(E_PENDING.into());
     }
-    let states = receive.recv_timeout(deadline.checked_duration_since(Instant::now())?).ok()?;
-    Some(hide_action(action, count, &states))
+    Ok(command_state(peek().unwrap_or(false)))
 }
 
 fn launch(action: &str, items: &IShellItemArray) -> Result<()> {
     let exe = app_exe().ok_or_else(|| Error::from(E_FAIL))?;
-    let files = selected_paths(items)?;
+    let files = selected_paths(items, unsafe { items.GetCount()? }, None)?;
     std::process::Command::new(exe)
         .arg(action)
         .args(files)
@@ -194,22 +219,16 @@ impl IExplorerCommand_Impl for Command_Impl {
     }
 
     fn GetState(&self, items: Ref<IShellItemArray>, ok_to_be_slow: BOOL) -> Result<u32> {
-        let is_hidden = || {
-            if !ok_to_be_slow.as_bool() {
-                return None;
+        match (self.action, items.as_ref()) {
+            (Some("merge"), Some(items)) => {
+                let hidden = unsafe { items.GetCount() }.is_ok_and(|count| hide_action("merge", count, &[]));
+                Ok(command_state(hidden))
             }
-            let action = self.action?;
-            let items = items.as_ref()?;
-            match action {
-                "merge" => Some(hide_action(action, unsafe { items.GetCount() }.ok()?, &[])),
-                "unlock" | "protect" => {
-                    hide_password_action(action, unsafe { items.GetCount() }.ok()?, items)
-                }
-                _ => None,
+            (Some(action @ ("unlock" | "protect")), Some(items)) => {
+                password_command_state(ok_to_be_slow, || hide_password_action(action, items))
             }
-        };
-        let hidden = is_hidden().unwrap_or(false);
-        Ok(if hidden { ECS_HIDDEN.0 } else { ECS_ENABLED.0 } as u32)
+            _ => Ok(command_state(false)),
+        }
     }
 
     fn Invoke(&self, items: Ref<IShellItemArray>, _ctx: Ref<IBindCtx>) -> Result<()> {
@@ -370,12 +389,33 @@ mod tests {
     }
 
     #[test]
+    fn timed_out_and_late_password_results_leave_commands_enabled() {
+        let (_send, receive) = mpsc::channel::<bool>();
+        let timeout = Instant::now() + Duration::from_millis(5);
+        let state = password_command_state(true.into(), || {
+            wait_for_peek(timeout, |remaining| receive.recv_timeout(remaining).ok())
+        });
+        assert_eq!(state.unwrap(), ECS_ENABLED.0 as u32);
+
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let state = password_command_state(true.into(), || {
+            wait_for_peek(deadline, |_| {
+                while Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Some(true)
+            })
+        });
+        assert_eq!(state.unwrap(), ECS_ENABLED.0 as u32);
+    }
+
+    #[test]
     fn get_state_on_a_real_shell_selection() {
         use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
         use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
         use windows::Win32::UI::Shell::{
-            IShellItem, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem,
+            SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
         };
 
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
@@ -386,17 +426,46 @@ mod tests {
             }
         }
         let _com = Uninitialize;
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"tests\fixtures\plain.pdf");
-        let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-        let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }.unwrap();
-        let items: IShellItemArray = unsafe { SHCreateShellItemArrayFromShellItem(&item) }.unwrap();
-
-        for (title, action) in [("Merge selected files", "merge"), ("Unlock…", "unlock")] {
-            let command: IExplorerCommand = Command { title, action: Some(action), children: false }.into();
-            unsafe {
-                assert_eq!(command.GetState(&items, false).unwrap(), ECS_ENABLED.0 as u32);
-                assert_eq!(command.GetState(&items, true).unwrap(), ECS_HIDDEN.0 as u32);
+        let selection = |files: &[&str]| {
+            let mut pidls = Vec::new();
+            for file in files {
+                let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+                let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+                let mut pidl = std::ptr::null_mut();
+                unsafe { SHParseDisplayName(PCWSTR(name.as_ptr()), None, &mut pidl, 0, None) }.unwrap();
+                pidls.push(pidl.cast_const());
             }
+            let items = unsafe { SHCreateShellItemArrayFromIDLists(&pidls) };
+            for pidl in pidls {
+                unsafe { CoTaskMemFree(Some(pidl.cast())) };
+            }
+            items.unwrap()
+        };
+        let plain = r"tests\fixtures\plain.pdf";
+        let locked = r"tests\fixtures\r2-user.pdf";
+        let single = selection(&[plain]);
+        let protected = selection(&[locked]);
+        let mixed = selection(&[plain, locked]);
+        let unknown = selection(&[plain, r"tests\fixtures\.gitattributes"]);
+        let command = |action| -> IExplorerCommand {
+            Command { title: action, action: Some(action), children: false }.into()
+        };
+        let merge = command("merge");
+        let unlock = command("unlock");
+        let protect = command("protect");
+        let enabled = ECS_ENABLED.0 as u32;
+        let hidden = ECS_HIDDEN.0 as u32;
+        unsafe {
+            assert_eq!(merge.GetState(&single, false).unwrap(), hidden);
+            assert_eq!(merge.GetState(&mixed, false).unwrap(), enabled);
+            assert_eq!(unlock.GetState(&single, false).unwrap_err().code(), E_PENDING);
+            assert_eq!(protect.GetState(&protected, false).unwrap_err().code(), E_PENDING);
+            assert_eq!(unlock.GetState(&single, true).unwrap(), hidden);
+            assert_eq!(protect.GetState(&protected, true).unwrap(), hidden);
+            assert_eq!(unlock.GetState(&mixed, true).unwrap(), enabled);
+            assert_eq!(protect.GetState(&mixed, true).unwrap(), enabled);
+            assert_eq!(unlock.GetState(&unknown, true).unwrap(), enabled);
+            assert_eq!(protect.GetState(&unknown, true).unwrap(), enabled);
         }
     }
 
