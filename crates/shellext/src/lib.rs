@@ -12,9 +12,13 @@
 #![cfg(windows)]
 #![allow(non_snake_case)]
 
+mod pdf_peek;
+
 use std::ffi::c_void;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use windows::core::{implement, Error, Interface, Ref, Result, BOOL, GUID, HRESULT, PWSTR};
 use windows::Win32::Foundation::{
@@ -87,6 +91,66 @@ fn selected_paths(items: &IShellItemArray) -> Result<Vec<String>> {
     Ok(out)
 }
 
+fn hide_action(action: &str, count: u32, passwords: &[Option<bool>]) -> bool {
+    match action {
+        "merge" => count < 2,
+        "unlock" | "protect" => {
+            let required = action == "protect";
+            count > 0 && passwords.len() == count as usize
+                && passwords.iter().all(|state| *state == Some(required))
+        }
+        _ => false,
+    }
+}
+
+fn hide_password_action(action: &str, count: u32, items: &IShellItemArray) -> Option<bool> {
+    // Explorer may truncate larger selections. Also cap all I/O per menu query.
+    const MAX_ITEMS: u32 = 8;
+    const BUDGET: Duration = Duration::from_millis(30);
+    if count == 0 || count > MAX_ITEMS {
+        return None;
+    }
+    let deadline = Instant::now() + BUDGET;
+    let paths = selected_paths(items).ok()?;
+    if paths.len() != count as usize || Instant::now() >= deadline {
+        return None;
+    }
+    // Synchronous file reads can outlive the deadline even on a local drive.
+    // Wait only for the remaining budget and allow at most one such worker in
+    // the surrogate, so a hung disk cannot hold up Explorer or pile up threads.
+    static PEEK_RUNNING: AtomicBool = AtomicBool::new(false);
+    if PEEK_RUNNING.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let (send, receive) = mpsc::channel();
+    let worker = std::thread::Builder::new().spawn(move || {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                PEEK_RUNNING.store(false, Ordering::Release);
+            }
+        }
+        let reset = Reset;
+        let states: Vec<_> = paths.iter().map(|path| {
+            let path = Path::new(path);
+            if Instant::now() >= deadline
+                || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+            {
+                return None;
+            }
+            pdf_peek::needs_password(path, deadline)
+        }).collect();
+        drop(reset);
+        let _ = send.send(states);
+    });
+    if worker.is_err() {
+        PEEK_RUNNING.store(false, Ordering::Release);
+        return None;
+    }
+    let states = receive.recv_timeout(deadline.checked_duration_since(Instant::now())?).ok()?;
+    Some(hide_action(action, count, &states))
+}
+
 fn launch(action: &str, items: &IShellItemArray) -> Result<()> {
     let exe = app_exe().ok_or_else(|| Error::from(E_FAIL))?;
     let files = selected_paths(items)?;
@@ -130,12 +194,21 @@ impl IExplorerCommand_Impl for Command_Impl {
     }
 
     fn GetState(&self, items: Ref<IShellItemArray>, ok_to_be_slow: BOOL) -> Result<u32> {
-        let hidden = match (self.action, items.as_ref(), ok_to_be_slow.as_bool()) {
-            (Some("merge"), Some(items), true) => {
-                unsafe { items.GetCount() }.is_ok_and(|count| count < 2)
+        let is_hidden = || {
+            if !ok_to_be_slow.as_bool() {
+                return None;
             }
-            _ => false,
+            let action = self.action?;
+            let items = items.as_ref()?;
+            match action {
+                "merge" => Some(hide_action(action, unsafe { items.GetCount() }.ok()?, &[])),
+                "unlock" | "protect" => {
+                    hide_password_action(action, unsafe { items.GetCount() }.ok()?, items)
+                }
+                _ => None,
+            }
         };
+        let hidden = is_hidden().unwrap_or(false);
         Ok(if hidden { ECS_HIDDEN.0 } else { ECS_ENABLED.0 } as u32)
     }
 
@@ -264,6 +337,68 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_requires_two_files() {
+        for (count, hidden) in [(0, true), (1, true), (2, false), (3, false)] {
+            assert_eq!(hide_action("merge", count, &[]), hidden);
+        }
+    }
+
+    #[test]
+    fn password_actions_require_a_known_selection() {
+        let open = Some(false);
+        let locked = Some(true);
+        for (states, unlock_hidden, protect_hidden) in [
+            (&[][..], false, false),
+            (&[open][..], true, false),
+            (&[locked][..], false, true),
+            (&[open, open][..], true, false),
+            (&[locked, locked][..], false, true),
+            (&[open, locked][..], false, false),
+            (&[None, open][..], false, false),
+            (&[locked, None][..], false, false),
+        ] {
+            assert_eq!(hide_action("unlock", states.len() as u32, states), unlock_hidden);
+            assert_eq!(hide_action("protect", states.len() as u32, states), protect_hidden);
+        }
+        assert!(!hide_action("unlock", 2, &[open]));
+        assert!(!hide_action("protect", 2, &[locked]));
+        for action in ["convert", "compress", "split", "rotate"] {
+            assert!(!hide_action(action, 1, &[locked]));
+        }
+    }
+
+    #[test]
+    fn get_state_on_a_real_shell_selection() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::{
+            IShellItem, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem,
+        };
+
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        struct Uninitialize;
+        impl Drop for Uninitialize {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() };
+            }
+        }
+        let _com = Uninitialize;
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"tests\fixtures\plain.pdf");
+        let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }.unwrap();
+        let items: IShellItemArray = unsafe { SHCreateShellItemArrayFromShellItem(&item) }.unwrap();
+
+        for (title, action) in [("Merge selected files", "merge"), ("Unlock…", "unlock")] {
+            let command: IExplorerCommand = Command { title, action: Some(action), children: false }.into();
+            unsafe {
+                assert_eq!(command.GetState(&items, false).unwrap(), ECS_ENABLED.0 as u32);
+                assert_eq!(command.GetState(&items, true).unwrap(), ECS_HIDDEN.0 as u32);
+            }
+        }
+    }
 
     fn title(cmd: &IExplorerCommand) -> String {
         unsafe {

@@ -2200,6 +2200,7 @@ dependencies = [
 name = "localpdf-shell"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "windows",
  "windows-core",
 ]
