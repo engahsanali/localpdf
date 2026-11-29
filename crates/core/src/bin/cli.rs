@@ -2,6 +2,7 @@
 //! scripting and for checking LocalPDF's behaviour without the GUI.
 //!
 //!   localpdf-cli compress a.pdf
+//!   localpdf-cli compress --fit a.pdf
 //!   localpdf-cli convert --to docx a.pdf
 //!   localpdf-cli split --mode ranges --pages "1-3,4-" a.pdf
 //!   localpdf-cli rotate --angle 270 --pages 2 a.pdf
@@ -10,14 +11,15 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use localpdf_core::{Action, CompressLevel, ConvertTarget, Options, SplitMode};
+use localpdf_core::{Action, CompressLevel, ConvertTarget, Options, SplitMode, EMAIL_MAX_BYTES};
 
 fn usage() -> ExitCode {
     eprintln!(
         "usage: localpdf-cli <convert|compress|merge|split|rotate|unlock|protect> [options] <files…>\n\
          options: --to png|jpeg|docx|txt|pdf  --dpi N  --separate\n\
          \x20        --mode extract|ranges|each  --pages SPEC  --angle 90|180|270\n\
-         \x20        --level light|balanced|strong  --password PW (or LOCALPDF_PASSWORD)"
+         \x20        --level light|balanced|strong | --fit (under 10 MB)\n\
+         \x20        --password PW (or LOCALPDF_PASSWORD)"
     );
     ExitCode::from(2)
 }
@@ -53,6 +55,7 @@ fn main() -> ExitCode {
             "--pages" => opts.ranges = Some(val()),
             "--angle" => opts.angle = val().parse().ok(),
             "--password" => opts.password = Some(val()),
+            "--fit" if action == Action::Compress => opts.max_bytes = Some(EMAIL_MAX_BYTES),
             "--level" => {
                 opts.level = Some(match val().as_str() {
                     "light" => CompressLevel::Light,
@@ -64,6 +67,9 @@ fn main() -> ExitCode {
             s if s.starts_with("--") => return usage(),
             _ => files.push(PathBuf::from(a)),
         }
+    }
+    if opts.max_bytes.is_some() && opts.level.is_some() {
+        return usage();
     }
     let plan = match localpdf_core::plan(action, &files) {
         Ok(p) => p,
