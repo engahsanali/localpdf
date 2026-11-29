@@ -55,8 +55,8 @@ fn fixture(dir: &Path, name: &str, mark: i64, field_name: &str, font: &str) -> P
         doc.new_null(),
     ]);
     if mark == 0 {
-        action.set("/D", doc.new_name("/Start"));
-        root.set("/Dests", doc.new_dictionary_from([("/Start", destination)]));
+        action.set("/D", doc.new_name("/Chap_E9"));
+        root.set("/Dests", doc.new_dictionary_from([("/Chap_E9", destination)]));
     } else {
         action.set("/D", doc.new_string("Start"));
         let leaf =
@@ -97,7 +97,22 @@ fn fixture(dir: &Path, name: &str, mark: i64, field_name: &str, font: &str) -> P
     root.set("/AcroForm", form.into_indirect());
 
     let path = dir.join(name);
-    fs::write(&path, doc.writer().write_to_memory().unwrap()).unwrap();
+    let mut bytes = doc.writer().write_to_memory().unwrap();
+    if mark == 0 {
+        // The Rust dictionary API only accepts UTF-8 keys. Replace both the key
+        // and its use with an equal-length PDF name so xref offsets stay valid.
+        let placeholder = b"/Chap_E9";
+        let offsets: Vec<_> = bytes
+            .windows(placeholder.len())
+            .enumerate()
+            .filter_map(|(index, name)| (name == placeholder).then_some(index))
+            .collect();
+        assert_eq!(offsets.len(), 2);
+        for index in offsets {
+            bytes[index..index + placeholder.len()].copy_from_slice(b"/Chap#E9");
+        }
+    }
+    fs::write(&path, bytes).unwrap();
     path
 }
 
@@ -233,6 +248,56 @@ fn custom_merge_remaps_bookmarks_and_keeps_colliding_fields_independent() {
 }
 
 #[test]
+fn copied_form_actions_target_their_own_renamed_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "a.pdf", 90, "Name", "/Helvetica");
+    let b = fixture(dir.path(), "b.pdf", 180, "Name", "/Helvetica");
+    for path in [&a, &b] {
+        let source = doc::open(path, None).unwrap();
+        let root = source.get_root().unwrap();
+        let field = QPdfDictionary::from(array(&dict(&root, "/AcroForm"), "/Fields").get(0).unwrap());
+        let widget = QPdfDictionary::from(array(&field, "/Kids").get(0).unwrap());
+        let submit = source.new_dictionary();
+        submit.set("/S", source.new_name("/SubmitForm"));
+        submit.set("/Fields", source.new_array_from([source.new_string("Name.Child"), field.as_object().clone()]));
+        field.set("/AA", source.new_dictionary_from([("/K", submit)]));
+        let reset = source.new_dictionary();
+        reset.set("/S", source.new_name("/ResetForm"));
+        reset.set("/Fields", source.new_array_from([source.new_string("Name")]));
+        widget.set("/A", &reset);
+        source.get_page(0).unwrap().set("/AA", source.new_dictionary_from([("/O", reset.as_object().clone())]));
+        let bookmark = dict(&dict(&root, "/Outlines"), "/First");
+        dict(&dict(&bookmark, "/First"), "/A").set("/Next", reset);
+        fs::write(path, source.writer().write_to_memory().unwrap()).unwrap();
+    }
+
+    let plan = plan(Action::Merge, &[a, b]).unwrap();
+    let report = run(&plan, &Options::default(), &mut |_| {});
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let merged = doc::open(&report.outputs[0], None).unwrap();
+    let root = merged.get_root().unwrap();
+    let fields = array(&dict(&root, "/AcroForm"), "/Fields");
+    let mut bookmark = dict(&dict(&root, "/Outlines"), "/First");
+    for (index, (name, value)) in [("Name", "a.pdf"), ("Name_2", "b.pdf")].into_iter().enumerate() {
+        let field = QPdfDictionary::from(fields.get(index).unwrap());
+        assert_eq!(field.get("/T").unwrap().as_string(), name);
+        assert_eq!(field.get("/V").unwrap().as_string(), value);
+        let widget = QPdfDictionary::from(array(&field, "/Kids").get(0).unwrap());
+        let page = merged.get_page(2 * index as u32).unwrap();
+        let outline_action = dict(&dict(&bookmark, "/First"), "/A");
+        for reset in [dict(&widget, "/A"), dict(&outline_action, "/Next"), dict(&dict(&page, "/AA"), "/O")] {
+            assert_eq!(array(&reset, "/Fields").get(0).unwrap().as_string(), name);
+        }
+        let submit_fields = array(&dict(&dict(&field, "/AA"), "/K"), "/Fields");
+        assert_eq!(submit_fields.get(0).unwrap().as_string(), format!("{name}.Child"));
+        assert_reference(&submit_fields.get(1).unwrap(), &field);
+        if index == 0 {
+            bookmark = dict(&bookmark, "/Next");
+        }
+    }
+}
+
+#[test]
 fn invalid_merge_orders_write_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let a = fixture(dir.path(), "a.pdf", 0, "Name", "/Helvetica");
@@ -265,10 +330,23 @@ fn cli_keep_order_keeps_argument_order_and_rejects_duplicates() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
     let merged = doc::open(&dir.path().join("part 10-merged.pdf"), None).unwrap();
     assert_eq!(merged.get_pages().unwrap().iter().map(rotation).collect::<Vec<_>>(), [180, 270, 0, 90]);
-    let result = Command::new(cli).args(["merge", "--keep-order"]).args([&b, &a, &b]).output().unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("exactly once"));
+    for args in [vec![&b, &a, &b], vec![&b, &b]] {
+        let result = Command::new(cli).args(["merge", "--keep-order"]).args(args).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("exactly once"));
+    }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn cli_default_merge_keeps_non_adjacent_repeated_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "part 2.pdf", 0, "Name", "/Helvetica");
+    let b = fixture(dir.path(), "part 10.pdf", 180, "Name", "/Helvetica");
+    let result = Command::new(env!("CARGO_BIN_EXE_localpdf-cli")).arg("merge").args([&a, &b, &a]).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+    let merged = doc::open(&dir.path().join("part 2-merged.pdf"), None).unwrap();
+    assert_eq!(merged.get_pages().unwrap().iter().map(rotation).collect::<Vec<_>>(), [0, 90, 0, 90, 180, 270]);
 }
 
 #[test]

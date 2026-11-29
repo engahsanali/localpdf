@@ -14,7 +14,6 @@ pub mod ranges;
 pub mod render;
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -280,8 +279,6 @@ pub fn plan(action: Action, paths: &[PathBuf]) -> Result<Plan> {
         }
         Action::Compress => true,
         Action::Merge => {
-            let mut seen = HashSet::new();
-            files.retain(|file| seen.insert(file.path.clone()));
             if files.len() < 2 {
                 return Err(LpError::Invalid("Select two or more PDFs to merge them.".into()));
             }

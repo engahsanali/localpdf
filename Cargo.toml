@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/shellext", "src-tauri"]
+exclude = ["vendor/qpdf"]
+
+[patch.crates-io]
+qpdf = { path = "vendor/qpdf" }
 
 [workspace.package]
 version = "0.1.0"

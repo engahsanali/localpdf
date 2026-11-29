@@ -12,3 +12,4 @@ Lines: date | agent | branch | done | next
 2026-11-30 01:03 AWST | Grok Bot (executor) | main | Merged PR #2 (feat/compression-presets) into engahsanali/localpdf main as 914dbda. Core tests 27 passed (was 22); shell 11 passed. gh switched back to tyreoaustralia. | Phase 1 (c) better merge
 2026-11-30 01:06 AWST | Grok Bot (executor) | main | Starting Phase 1 (c) better merge (reorder pages, keep bookmarks and form fields). | Codex implement on feat/better-merge
 2026-11-30 01:20 AWST | codex | feat/better-merge | Phase 1(c) page reorder, bookmarks, AcroForm and CLI verified with 32 core tests, 11 shell tests and a cached TypeScript check | Local branch ready for review. Native UI untested.
+2026-11-30 01:35 AWST | codex | feat/better-merge | Fixed form action targets, escaped legacy bookmark names, and repeated default CLI inputs. Core 34 and shell 11 tests reported passing. | Ready for local review

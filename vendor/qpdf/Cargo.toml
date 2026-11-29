@@ -1,0 +1,16 @@
+[package]
+name = "qpdf"
+version = "0.3.7"
+edition = "2024"
+authors = ["Dmitry Pankratov <dmitry@pankratov.net>"]
+description = "Rust bindings to QPDF C++ library"
+license = "Apache-2.0"
+repository = "https://github.com/ancwrd1/qpdf-rs"
+
+[dependencies]
+libc = "0.2"
+qpdf-sys = "0.3"
+
+[features]
+legacy = []
+vendored = ["qpdf-sys/vendored"]

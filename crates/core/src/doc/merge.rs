@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use qpdf::{ObjectStreamMode, QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfScalar};
+use qpdf::{
+    ObjectStreamMode, QPdf, QPdfArray, QPdfDictionary, QPdfObject, QPdfObjectLike, QPdfObjectType, QPdfScalar,
+    QPdfStream,
+};
 
 use super::{engine, open, save};
 use crate::{LpError, MergePage, Result, naming};
@@ -63,7 +66,9 @@ fn merge_impl(inputs: &[PathBuf], order: Option<&[MergePage]>, target: Option<&P
         })?;
     }
     let mut page_maps: Vec<_> = docs.iter().map(|_| PageMap::new()).collect();
+    let mut action_sources = vec![Vec::new(); docs.len()];
     for (&(file, page), new_page) in order.iter().zip(out.get_pages().map_err(engine)?) {
+        action_sources[file].extend(new_page.get("/AA"));
         if let Some(annots) = &annotations[file][page] {
             let imported = out.new_array();
             for annot in annots.iter() {
@@ -73,6 +78,7 @@ fn merge_impl(inputs: &[PathBuf], order: Option<&[MergePage]>, target: Option<&P
                     if dict.has("/P") || name(&dict, "/Subtype", "/Widget") {
                         dict.set("/P", &new_page);
                     }
+                    action_sources[file].push(dict.into());
                 }
                 imported.push(copy);
             }
@@ -81,8 +87,8 @@ fn merge_impl(inputs: &[PathBuf], order: Option<&[MergePage]>, target: Option<&P
         page_maps[file].insert(id(&pages[file][page]), new_page);
     }
     let roots = docs.iter().map(root).collect::<Result<Vec<_>>>()?;
-    merge_outlines(&out, &roots, &page_maps)?;
-    merge_forms(&out, inputs, &roots)?;
+    merge_outlines(&out, &roots, &page_maps, &mut action_sources)?;
+    merge_forms(&out, inputs, &roots, action_sources)?;
     let version = docs.iter().map(QPdf::get_pdf_version).max().unwrap_or_default();
     save(&out, &target, |w| {
         w.object_stream_mode(ObjectStreamMode::Generate).minimum_pdf_version(&version);
@@ -157,11 +163,16 @@ struct Outline {
     open: bool,
 }
 
-fn merge_outlines(out: &QPdf, roots: &[QPdfDictionary], pages: &[PageMap]) -> Result<()> {
+fn merge_outlines(
+    out: &QPdf,
+    roots: &[QPdfDictionary],
+    pages: &[PageMap],
+    action_sources: &mut [Vec<QPdfObject>],
+) -> Result<()> {
     let mut items = Vec::new();
-    for (root, pages) in roots.iter().zip(pages) {
+    for ((root, pages), actions) in roots.iter().zip(pages).zip(action_sources) {
         if let Some(source) = dictionary(root.get("/Outlines")) {
-            items.extend(read_outlines(out, root, &source, pages, &mut HashSet::new(), 0)?);
+            items.extend(read_outlines(out, root, &source, pages, &mut HashSet::new(), 0, actions)?);
         }
     }
     if !items.is_empty() {
@@ -181,6 +192,7 @@ fn read_outlines(
     pages: &PageMap,
     seen: &mut HashSet<ObjectId>,
     depth: usize,
+    actions: &mut Vec<QPdfObject>,
 ) -> Result<Vec<Outline>> {
     let mut items = Vec::new();
     let mut next = dictionary(parent.get("/First"));
@@ -189,7 +201,7 @@ fn read_outlines(
             return Err(LpError::Invalid("A PDF has a cyclic or excessively nested bookmark tree.".into()));
         }
         next = dictionary(source.get("/Next"));
-        let children = read_outlines(out, catalog, &source, pages, seen, depth + 1)?;
+        let children = read_outlines(out, catalog, &source, pages, seen, depth + 1, actions)?;
         let action = dictionary(source.get("/A"));
         let go_to = action.as_ref().filter(|action| name(action, "/S", "/GoTo"));
         let destination = source.get("/Dest").or_else(|| go_to.and_then(|action| action.get("/D")));
@@ -217,6 +229,7 @@ fn read_outlines(
         } else if let Some(action) = action {
             item.set("/A", import(out, action.into()));
         }
+        actions.extend(item.get("/A"));
         for key in ["/Title", "/C", "/F"] {
             if let Some(value) = source.get(key) {
                 item.set(key, import(out, value));
@@ -260,7 +273,7 @@ fn remap_destination(
     pages: &PageMap,
 ) -> Option<QPdfArray> {
     let resolved = match destination.get_type() {
-        QPdfObjectType::Name => dictionary(catalog.get("/Dests"))?.get(&destination.as_name())?,
+        QPdfObjectType::Name => dictionary(catalog.get("/Dests"))?.get_bytes(&destination.as_name_bytes())?,
         QPdfObjectType::String => {
             let names = dictionary(catalog.get("/Names"))?;
             let tree = dictionary(names.get("/Dests"))?;
@@ -308,7 +321,12 @@ fn find_destination(tree: QPdfDictionary, key: &[u8]) -> Option<QPdfObject> {
     None
 }
 
-fn merge_forms(out: &QPdf, inputs: &[PathBuf], roots: &[QPdfDictionary]) -> Result<()> {
+fn merge_forms(
+    out: &QPdf,
+    inputs: &[PathBuf],
+    roots: &[QPdfDictionary],
+    action_sources: Vec<Vec<QPdfObject>>,
+) -> Result<()> {
     let form = out.new_dictionary();
     let fields = out.new_array();
     let calculation_order = out.new_array();
@@ -327,7 +345,7 @@ fn merge_forms(out: &QPdf, inputs: &[PathBuf], roots: &[QPdfDictionary]) -> Resu
                 .collect::<Vec<_>>()
         })
         .collect();
-    for (index, source) in forms.iter().enumerate() {
+    for (index, (source, mut actions)) in forms.iter().zip(action_sources).enumerate() {
         let Some(source) = source else { continue };
         // XFA uses document-wide XML and scripts. The AcroForm fields alone cannot preserve it.
         if source.has("/XFA") {
@@ -386,12 +404,19 @@ fn merge_forms(out: &QPdf, inputs: &[PathBuf], roots: &[QPdfDictionary]) -> Resu
                     pending.extend(children.iter().filter_map(|child| dictionary(Some(child))));
                 }
             }
+            actions.push(copy.as_object().clone());
             fields.push(copy);
         }
         if let Some(order) = array(source, "/CO") {
             for field in order.iter() {
-                calculation_order.push(import(out, field));
+                let copy = import(out, field);
+                actions.push(copy.clone());
+                calculation_order.push(copy);
             }
+        }
+        local_names.retain(|original, unique| original != unique);
+        if !local_names.is_empty() {
+            rewrite_form_actions(out, actions, &local_names);
         }
         if source
             .get("/NeedAppearances")
@@ -416,6 +441,44 @@ fn merge_forms(out: &QPdf, inputs: &[PathBuf], roots: &[QPdfDictionary]) -> Resu
         root(out)?.set("/AcroForm", form.into_indirect());
     }
     Ok(())
+}
+
+fn rewrite_form_actions(out: &QPdf, mut pending: Vec<QPdfObject>, names: &HashMap<String, String>) {
+    let mut seen = HashSet::new();
+    while let Some(object) = pending.pop() {
+        if object.is_indirect() && !seen.insert(id(&object)) {
+            continue;
+        }
+        let dict = match object.get_type() {
+            QPdfObjectType::Array => {
+                pending.extend(QPdfArray::from(object).iter());
+                continue;
+            }
+            QPdfObjectType::Dictionary => QPdfDictionary::from(object),
+            QPdfObjectType::Stream => QPdfStream::from(object).get_dictionary(),
+            _ => continue,
+        };
+        // A widget's page leads back to the shared page tree and other inputs.
+        if ["/Page", "/Pages", "/Catalog"].iter().any(|kind| name(&dict, "/Type", kind)) {
+            continue;
+        }
+        if let Some(mut fields) =
+            array(&dict, "/Fields").filter(|_| name(&dict, "/S", "/ResetForm") || name(&dict, "/S", "/SubmitForm"))
+        {
+            for index in 0..fields.len() {
+                let entry = fields.get(index).expect("field array index in bounds");
+                if entry.get_type() == QPdfObjectType::String {
+                    let field = entry.as_string();
+                    let (root, suffix) = field.split_at(field.find('.').unwrap_or(field.len()));
+                    if let Some(unique) = names.get(root) {
+                        fields.set(index, out.new_utf8_string(&format!("{unique}{suffix}")));
+                    }
+                }
+            }
+        }
+        // /DR may already point to the shared form resources.
+        pending.extend(dict.keys_bytes().iter().filter(|key| *key != b"/DR").filter_map(|key| dict.get_bytes(key)));
+    }
 }
 
 fn field_name(field: &QPdfDictionary) -> Option<String> {

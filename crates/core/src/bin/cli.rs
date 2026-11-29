@@ -9,6 +9,7 @@
 //!   localpdf-cli rotate --angle 270 --pages 2 a.pdf
 //!   LOCALPDF_PASSWORD=secret localpdf-cli protect a.pdf
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -75,6 +76,10 @@ fn main() -> ExitCode {
     if opts.max_bytes.is_some() && opts.level.is_some() {
         return usage();
     }
+    if keep_order && files.iter().collect::<HashSet<_>>().len() != files.len() {
+        eprintln!("error: --keep-order requires each input file exactly once.");
+        return ExitCode::FAILURE;
+    }
     let plan = match localpdf_core::plan(action, &files) {
         Ok(p) => p,
         Err(e) => {
@@ -83,10 +88,6 @@ fn main() -> ExitCode {
         }
     };
     if keep_order {
-        if files.len() != plan.files.len() {
-            eprintln!("error: --keep-order requires each input file exactly once.");
-            return ExitCode::FAILURE;
-        }
         opts.merge_order = Some(files.iter().flat_map(|path| {
             let pages = plan.files.iter().find(|file| &file.path == path).and_then(|file| file.pages).unwrap_or(0);
             (1..=pages).map(|page| MergePage { file: path.clone(), page })
