@@ -15,3 +15,4 @@ Lines: date | agent | branch | done | next
 2026-11-30 01:35 AWST | codex | feat/better-merge | Fixed form action targets, escaped legacy bookmark names, and repeated default CLI inputs. Core 34 and shell 11 tests reported passing. | Ready for local review
 2026-11-30 01:46 AWST | codex | feat/better-merge | Scoped copied ResetForm and SubmitForm actions to their source. Core 36 and shell 11 tests passed. | Ready for local review.
 2026-11-30 01:55 AWST | codex | feat/better-merge | Guarded empty and unresolved SubmitForm scopes and cleared document-data flags. Core 40 and shell 11 tests passed. | Ready for local review.
+2026-11-30 02:01 AWST | Grok Bot (executor) | main | Merged PR #3 (feat/better-merge) into engahsanali/localpdf main as 758f12e. Core tests 40 passed (was 27); shell 11 passed. gh switched back to tyreoaustralia. | Phase 1 (d) not started
