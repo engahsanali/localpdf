@@ -4,3 +4,4 @@ Lines: date | agent | branch | done | next
 
 2026-11-30 00:12 AWST | Grok Bot (executor) | main | Forked Raynan00/localpdf to engahsanali/localpdf, cloned to D:\dev\localpdf with origin+upstream remotes, switched gh back to tyreoaustralia. Installed Rustup (stable 1.100.1 MSVC). Baseline `cargo test -p localpdf-core` (jobs=2): 22 passed (13 unit + 9 integration), 0 failed, compile ~3m21s. | Phase 1 (a) context-aware menu
 2026-11-30 00:24 AWST | codex | feat/context-aware-menu | Phase 1(a) Store visibility implemented and verified (8 shell and 22 core tests); classic static verbs still use Player | Local branch ready for review
+2026-11-30 00:38 AWST | codex | feat/context-aware-menu | Fixed review findings for Explorer retry, deadlines and weak PDF metadata. Shell 11 and core 22 tests passed. | Ready for review. A permanently blocked OS call can hold the single peek slot.

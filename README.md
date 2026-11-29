@@ -30,6 +30,8 @@ Works on **Windows 10, Windows 11 and macOS 11 or later**, on Intel and Apple Si
 
 **Recommended: [get LocalPDF from the Microsoft Store](https://apps.microsoft.com/detail/9NL235Q73VTR).** Microsoft signs the Store version, so it installs with no SmartScreen or Smart App Control warnings and updates automatically. Click **Get**, then right-click any PDF.
 
+In the Windows 11 main menu, the Store build can hide **Merge** for a single file and **Unlock** or **Protect** based on the selected PDFs' password state. The classic installer uses fixed verbs under **Show more options** and always shows these commands.
+
 Or use the installer from [Releases](https://github.com/Raynan00/localpdf/releases/latest):
 
 1. Run `LocalPDF_x.y.z_x64-setup.exe`. It installs for the current user, so it doesn't need admin rights. The installer isn't code-signed yet, so Windows SmartScreen may show "Windows protected your PC": click **More info → Run anyway**.
