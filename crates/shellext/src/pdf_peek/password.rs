@@ -22,10 +22,19 @@ pub(super) fn required(dict: &Dict<'_>, trailer: &Dict<'_>, deadline: Instant) -
     }
     let revision: u8 = number(dict.get(b"/R".as_slice())?)?;
     let version: u8 = number(dict.get(b"/V".as_slice())?)?;
+    let permissions: i32 = number(dict.get(b"/P".as_slice())?)?;
     let user = pdf_string(dict.get(b"/U".as_slice())?)?;
     let owner = pdf_string(dict.get(b"/O".as_slice())?)?;
+    if !matches!(
+        dict.get(b"/EncryptMetadata".as_slice()).copied(),
+        None | Some(b"true" | b"false")
+    ) {
+        return None;
+    }
     match (revision, version) {
-        (2, 1) | (3, 2) | (4, 4) => legacy_required(dict, trailer, revision, &user, &owner),
+        (2, 1) | (3, 2) | (4, 4) => {
+            legacy_required(dict, trailer, revision, permissions, &user, &owner)
+        }
         (5 | 6, 5) if user.len() == 48 && owner.len() == 48 => {
             for (key, bytes) in [(b"/UE".as_slice(), 32), (b"/OE", 32), (b"/Perms", 16)] {
                 if pdf_string(dict.get(key)?)?.len() != bytes {
@@ -81,6 +90,7 @@ fn legacy_required(
     dict: &Dict<'_>,
     trailer: &Dict<'_>,
     revision: u8,
+    permissions: i32,
     user: &[u8],
     owner: &[u8],
 ) -> Option<bool> {
@@ -96,12 +106,15 @@ fn legacy_required(
         (3 | 4, 40..=128) if bits % 8 == 0 => bits / 8,
         _ => return None,
     };
-    let permissions: i32 = number(dict.get(b"/P".as_slice())?)?;
     let mut ids = Tokens(trailer.get(b"/ID".as_slice())?);
     if ids.next()? != b"[" {
         return None;
     }
     let id = pdf_string(ids.next()?)?;
+    pdf_string(ids.next()?)?;
+    if ids.next()? != b"]" {
+        return None;
+    }
     let mut suffix = [owner, &permissions.to_le_bytes(), &id].concat();
     if revision == 4 && dict.get(b"/EncryptMetadata".as_slice()).copied() == Some(b"false") {
         suffix.extend([0xff; 4]);

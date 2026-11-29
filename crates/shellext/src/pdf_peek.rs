@@ -118,14 +118,12 @@ fn peek(file: &mut (impl Read + Seek), len: u64, deadline: Instant) -> Option<bo
     if trailer.contains_key(b"/Prev".as_slice()) || trailer.contains_key(b"/XRefStm".as_slice()) {
         return None;
     }
-    reference(trailer.get(b"/Root".as_slice())?)?;
-    let Some(encrypt) = trailer.get(b"/Encrypt".as_slice()) else {
-        return Some(false);
+    let root = reference(trailer.get(b"/Root".as_slice())?)?;
+    let encrypt = trailer.get(b"/Encrypt".as_slice()).copied();
+    let (object, generation) = match encrypt {
+        None | Some(b"null") => root,
+        Some(encrypt) => reference(encrypt)?,
     };
-    if *encrypt == b"null" {
-        return Some(false);
-    }
-    let (object, generation) = reference(encrypt)?;
     let object_offset = match table {
         Some(rows) => table_offset(rows, object, generation)?,
         None => stream_offset(tokens, &trailer, object, generation)?,
@@ -145,7 +143,18 @@ fn peek(file: &mut (impl Read + Seek), len: u64, deadline: Instant) -> Option<bo
     if tokens.next()? != b"endobj" {
         return None;
     }
-    password::required(&dict, &trailer, deadline)
+    match encrypt {
+        None | Some(b"null") => {
+            // Require the xref to resolve /Root to a catalog. Compressed
+            // catalogs are unsupported by this bounded metadata reader.
+            if dict.get(b"/Type".as_slice()).copied() != Some(b"/Catalog") {
+                return None;
+            }
+            reference(dict.get(b"/Pages".as_slice())?)?;
+            Some(false)
+        }
+        Some(_) => password::required(&dict, &trailer, deadline),
+    }
 }
 
 fn table_offset(mut rows: Tokens<'_>, object: usize, generation: u64) -> Option<u64> {
@@ -559,26 +568,59 @@ mod tests {
 
     #[test]
     fn misleading_encrypt_names_do_not_mark_an_unencrypted_trailer() {
-        let pdf = b"%PDF-1.7\nxref\n0 1\n0000000000 65535 f \ntrailer\n\
-            << /Root 1 0 R /Note (a nested (string) with /Encrypt) /Info << /Encrypt 5 0 R >> >>\n\
-            startxref\n9\n%%EOF\n";
-        assert_eq!(inspect(pdf), Some(false));
+        let plain = include_bytes!("../tests/fixtures/plain.pdf");
+        let trailer = find_text(plain, b"trailer <<") + b"trailer <<".len();
+        let mut pdf = plain.to_vec();
+        pdf.splice(trailer..trailer, b" /Note (a nested (string) with /Encrypt) /Info << /Encrypt 5 0 R >>".iter().copied());
+        assert_eq!(inspect(&pdf), Some(false));
+    }
+
+    fn find_text(bytes: &[u8], pattern: &[u8]) -> usize {
+        bytes.windows(pattern.len()).position(|part| part == pattern).unwrap()
+    }
+
+    #[test]
+    fn dangling_or_non_catalog_root_is_unknown() {
+        let plain = include_bytes!("../tests/fixtures/plain.pdf");
+        for root in [b'2', b'9'] {
+            let mut pdf = plain.to_vec();
+            pdf[find_text(plain, b"/Root 1") + b"/Root ".len()] = root;
+            assert_eq!(inspect(&pdf), None);
+        }
+    }
+
+    #[test]
+    fn modern_password_checks_require_integer_permissions() {
+        let fixture = include_bytes!("../tests/fixtures/r6-user.pdf");
+        let start = find_text(fixture, b"<< /CF");
+        let dict = Tokens(&fixture[start..]).dict(0).unwrap();
+        let trailer = Dict::new();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for revision in [b"5", b"6"] {
+            let mut dict = dict.clone();
+            dict.insert(b"/R", revision);
+            assert!(password::required(&dict, &trailer, deadline).is_some());
+            dict.remove(b"/P".as_slice());
+            assert_eq!(password::required(&dict, &trailer, deadline), None);
+            dict.insert(b"/P", b"-1340.0");
+            assert_eq!(password::required(&dict, &trailer, deadline), None);
+        }
     }
 
     #[test]
     fn malformed_or_over_budget_metadata_is_unknown() {
-        for trailer in [
-            "<< /Root 1 0 R /Prev 10 >>",
-            "<< /Root 1 0 R /Encr#79pt 2 0 R >>",
-            "<< /Root 1 0 R /Encrypt 2 0 R >>",
-            "<< /Root 1 0 R /Encrypt 2 0 R /Encrypt 3 0 R >>",
-        ] {
-            let pdf = format!(
-                "%PDF-1.7\nxref\n0 1\n0000000000 65535 f \ntrailer\n{trailer}\nstartxref\n9\n%%EOF"
-            );
-            assert_eq!(inspect(pdf.as_bytes()), None, "{trailer}");
-        }
         let plain = include_bytes!("../tests/fixtures/plain.pdf");
+        let trailer = find_text(plain, b"trailer <<") + b"trailer <<".len();
+        for entry in [
+            " /Prev 10",
+            " /Encr#79pt 2 0 R",
+            " /Encrypt 2 0 R",
+            " /Encrypt 2 0 R /Encrypt 3 0 R",
+        ] {
+            let mut pdf = plain.to_vec();
+            pdf.splice(trailer..trailer, entry.bytes());
+            assert_eq!(inspect(&pdf), None, "{entry}");
+        }
         assert_eq!(inspect(&plain[..plain.len() - 8]), None);
         let mut large = plain.to_vec();
         large.extend(vec![b' '; MAX_TAIL]);
@@ -591,12 +633,12 @@ mod tests {
 
     #[test]
     fn tail_offsets_are_absolute_even_when_tail_starts_with_whitespace() {
-        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec();
         pdf.resize(MAX_TAIL + 500, b' ');
         let xref = pdf.len();
         pdf.extend(
             format!(
-            "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            "xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<< /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
         )
             .bytes(),
         );
