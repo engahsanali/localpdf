@@ -3,15 +3,17 @@
 //!
 //!   localpdf-cli compress a.pdf
 //!   localpdf-cli compress --fit a.pdf
+//!   localpdf-cli merge --keep-order cover.pdf body.pdf
 //!   localpdf-cli convert --to docx a.pdf
 //!   localpdf-cli split --mode ranges --pages "1-3,4-" a.pdf
 //!   localpdf-cli rotate --angle 270 --pages 2 a.pdf
 //!   LOCALPDF_PASSWORD=secret localpdf-cli protect a.pdf
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use localpdf_core::{Action, CompressLevel, ConvertTarget, Options, SplitMode, EMAIL_MAX_BYTES};
+use localpdf_core::{Action, CompressLevel, ConvertTarget, MergePage, Options, SplitMode, EMAIL_MAX_BYTES};
 
 fn usage() -> ExitCode {
     eprintln!(
@@ -19,6 +21,7 @@ fn usage() -> ExitCode {
          options: --to png|jpeg|docx|txt|pdf  --dpi N  --separate\n\
          \x20        --mode extract|ranges|each  --pages SPEC  --angle 90|180|270\n\
          \x20        --level light|balanced|strong | --fit (under 10 MB)\n\
+         \x20        --keep-order (merge in argument order)\n\
          \x20        --password PW (or LOCALPDF_PASSWORD)"
     );
     ExitCode::from(2)
@@ -29,6 +32,7 @@ fn main() -> ExitCode {
     let Some(action) = args.next().as_deref().and_then(Action::parse) else { return usage() };
     let mut opts = Options { password: std::env::var("LOCALPDF_PASSWORD").ok(), ..Default::default() };
     let mut files = Vec::new();
+    let mut keep_order = false;
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_default();
         match a.as_str() {
@@ -56,6 +60,7 @@ fn main() -> ExitCode {
             "--angle" => opts.angle = val().parse().ok(),
             "--password" => opts.password = Some(val()),
             "--fit" if action == Action::Compress => opts.max_bytes = Some(EMAIL_MAX_BYTES),
+            "--keep-order" if action == Action::Merge => keep_order = true,
             "--level" => {
                 opts.level = Some(match val().as_str() {
                     "light" => CompressLevel::Light,
@@ -71,6 +76,10 @@ fn main() -> ExitCode {
     if opts.max_bytes.is_some() && opts.level.is_some() {
         return usage();
     }
+    if keep_order && files.iter().collect::<HashSet<_>>().len() != files.len() {
+        eprintln!("error: --keep-order requires each input file exactly once.");
+        return ExitCode::FAILURE;
+    }
     let plan = match localpdf_core::plan(action, &files) {
         Ok(p) => p,
         Err(e) => {
@@ -78,6 +87,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if keep_order {
+        opts.merge_order = Some(files.iter().flat_map(|path| {
+            let pages = plan.files.iter().find(|file| &file.path == path).and_then(|file| file.pages).unwrap_or(0);
+            (1..=pages).map(|page| MergePage { file: path.clone(), page })
+        }).collect());
+    }
     let report = localpdf_core::run(&plan, &opts, &mut |p| {
         if !p.label.is_empty() {
             eprintln!("[{}/{}] {}", p.done + 1, p.total, p.label);

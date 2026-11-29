@@ -42,7 +42,7 @@ pub const CLSID_TO_PDF: GUID = GUID::from_u128(0xf4c974e7_f94c_4cb5_9771_cee5a8b
 const PDF_ACTIONS: &[(&str, &str)] = &[
     ("Convert…", "convert"),
     ("Compress…", "compress"),
-    ("Merge selected files", "merge"),
+    ("Merge selected files…", "merge"),
     ("Split / extract pages…", "split"),
     ("Rotate pages…", "rotate"),
     ("Unlock…", "unlock"),
@@ -501,6 +501,7 @@ mod tests {
             }
             assert_eq!(got.len(), PDF_ACTIONS.len());
             assert_eq!(got[1], "Compress…");
+            assert_eq!(got[2], "Merge selected files…");
 
             let mut raw = std::ptr::null_mut();
             DllGetClassObject(&CLSID_TO_PDF, &IClassFactory::IID, &mut raw).ok().unwrap();

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, baseName, humanSize, type Action, type JobView, type Options, type Plan } from "./api";
+import { api, baseName, humanSize, type Action, type JobView, type MergePage, type Options, type Plan } from "./api";
 import { Chips } from "./Chips";
 import { useFitWindow } from "./useFitWindow";
 
@@ -116,6 +116,14 @@ function Dialog({ job, plan }: { job: JobView; plan: Plan }) {
   const [confirm, setConfirm] = useState("");
   const [rangeError, setRangeError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(job.error);
+  const [customMergeOrder, setMergeOrder] = useState<MergePage[] | null>(null);
+  const defaultMergeOrder = useMemo(() =>
+    action === "merge"
+      ? plan.files.flatMap(({ path, pages }) => Array.from({ length: pages ?? 0 }, (_, i) => ({ file: path, page: i + 1 })))
+      : [],
+  [action, plan.files]);
+  const mergeOrder = customMergeOrder ?? defaultMergeOrder;
+  const mergeUnreadable = action === "merge" && plan.files.some((file) => file.pages === null);
   const firstInput = useRef<HTMLInputElement>(null);
 
   // Back from a failed attempt (wrong password, bad range): show why, retry.
@@ -167,6 +175,9 @@ function Dialog({ job, plan }: { job: JobView; plan: Plan }) {
       if (compression === "email") options.maxBytes = EMAIL_MAX_BYTES;
       else options.level = compression;
     }
+    if (action === "merge" && customMergeOrder) {
+      options.mergeOrder = customMergeOrder;
+    }
     if (action === "rotate") {
       options.angle = Number(angle);
       options.ranges = ranges;
@@ -194,18 +205,31 @@ function Dialog({ job, plan }: { job: JobView; plan: Plan }) {
     }
   })();
 
-  const ref = useFitWindow([action, target, mode, rangeError, pwMismatch, submitError]);
+  const ref = useFitWindow([action, target, mode, rangeError, pwMismatch, submitError, mergeOrder.length, mergeUnreadable]);
 
   return (
     <form
       ref={ref as unknown as React.RefObject<HTMLFormElement>}
       className="sheet"
+      onDragOver={action === "merge" ? (e) => {
+        if (!e.defaultPrevented) e.dataTransfer.dropEffect = "none";
+        e.preventDefault();
+      } : undefined}
+      onDrop={action === "merge" ? (e) => e.preventDefault() : undefined}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
       }}
     >
       <Header action={action} plan={plan} />
+
+      {action === "merge" && (
+        mergeUnreadable ? (
+          <div className="hint bad">Some PDFs could not be opened. Select Merge for the file error.</div>
+        ) : (
+          <MergePageList files={plan.files} order={mergeOrder} onChange={setMergeOrder} />
+        )
+      )}
 
       {action === "convert" && plan.input === "pdf" && (
         <>
@@ -344,6 +368,73 @@ function Dialog({ job, plan }: { job: JobView; plan: Plan }) {
       <Footer primary={primary} disabled={invalid} onPrimary={submit} />
       <button type="submit" hidden />
     </form>
+  );
+}
+
+function MergePageList({ files, order, onChange }: {
+  files: Plan["files"];
+  order: MergePage[];
+  onChange: (order: MergePage[]) => void;
+}) {
+  const names = useMemo(() => new Map(files.map(({ path, name }) => [path, name])), [files]);
+  const dragFrom = useRef<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<number | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const label = ({ file, page }: MergePage) => `${names.get(file)} · Page ${page}`;
+  const move = (from: number, to: number) => {
+    if (from === to || to < 0 || to >= order.length) return;
+    const next = [...order];
+    const [page] = next.splice(from, 1);
+    next.splice(to, 0, page);
+    onChange(next);
+    setAnnouncement(`${label(page)} moved to position ${to + 1} of ${order.length}.`);
+  };
+  const endDrag = () => {
+    dragFrom.current = null;
+    setDropTarget(null);
+  };
+  return (
+    <div className="field">
+      <div className="label" id="merge-page-order">Page order</div>
+      <div className="hint">Drag pages or use the up and down buttons.</div>
+      <ol className="merge-pages" role="list" aria-labelledby="merge-page-order" onDragLeave={(e) => {
+        if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setDropTarget(null);
+      }}>
+        {order.map((page, index) => (
+          <li
+            key={JSON.stringify([page.file, page.page])}
+            draggable
+            data-drop-target={dropTarget === index || undefined}
+            onDragStart={(e) => {
+              dragFrom.current = index;
+              e.dataTransfer.effectAllowed = "move";
+              e.dataTransfer.setData("text/plain", label(page));
+            }}
+            onDragOver={(e) => {
+              if (dragFrom.current === null) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "move";
+              setDropTarget(index);
+            }}
+            onDrop={(e) => {
+              if (dragFrom.current === null) return;
+              e.preventDefault();
+              move(dragFrom.current, index);
+              endDrag();
+            }}
+            onDragEnd={endDrag}
+          >
+            <span className="merge-page-file" title={page.file}>{names.get(page.file)}</span>
+            <span className="dim">Page {page.page}</span>
+            <button type="button" aria-label={`Move ${label(page)} up`} aria-disabled={index === 0}
+              onClick={() => move(index, index - 1)}>↑</button>
+            <button type="button" aria-label={`Move ${label(page)} down`} aria-disabled={index === order.length - 1}
+              onClick={() => move(index, index + 1)}>↓</button>
+          </li>
+        ))}
+      </ol>
+      <span className="merge-announcement" role="status">{announcement}</span>
+    </div>
   );
 }
 

@@ -43,6 +43,7 @@ fn merge_split_rotate() {
     let b = make_pdf(dir.path(), "part 10.pdf", 3);
     let before_a = fs::read(&a).unwrap();
 
+    assert!(plan(Action::Merge, &[b.clone(), a.clone()]).unwrap().needs_input);
     let r = go(Action::Merge, &[b.clone(), a.clone()], Options::default());
     assert!(r.failures.is_empty(), "{:?}", r.failures);
     // Natural name order: "part 2" before "part 10".

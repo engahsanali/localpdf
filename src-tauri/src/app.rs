@@ -257,8 +257,14 @@ fn title(action: Option<Action>) -> String {
     format!("{name} — LocalPDF")
 }
 
-fn base_window(app: &AppHandle, label: String, route: String, title: String) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html#{route}").into()))
+fn base_window(
+    app: &AppHandle,
+    label: String,
+    route: String,
+    title: String,
+    html_drag_drop: bool,
+) -> tauri::Result<WebviewWindow> {
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html#{route}").into()))
         .title(title)
         .inner_size(WIDTH, 180.0)
         .resizable(false)
@@ -267,12 +273,14 @@ fn base_window(app: &AppHandle, label: String, route: String, title: String) -> 
         .visible(false)
         .center()
         .theme(Some(tauri::Theme::Dark))
-        .background_color(BACKGROUND)
-        .build()
+        .background_color(BACKGROUND);
+    // WebView2 needs the native Tauri handler disabled for HTML drag events.
+    let builder = if html_drag_drop { builder.disable_drag_drop_handler() } else { builder };
+    builder.build()
 }
 
 fn open_job_window(app: &AppHandle, id: u32, action: Option<Action>) {
-    if let Err(e) = base_window(app, label(id), format!("/job/{id}"), title(action)) {
+    if let Err(e) = base_window(app, label(id), format!("/job/{id}"), title(action), action == Some(Action::Merge)) {
         eprintln!("LocalPDF: couldn't open a window: {e}");
     }
 }
@@ -286,7 +294,7 @@ fn open_home(app: &AppHandle) {
     // First plain launch on macOS adds the Finder actions; Windows does this
     // in the installer.
     shell::ensure_registered_on_launch(app);
-    let _ = base_window(app, "home".into(), "/home".into(), "LocalPDF".into());
+    let _ = base_window(app, "home".into(), "/home".into(), "LocalPDF".into(), false);
 }
 
 // ---------------------------------------------------------------- commands

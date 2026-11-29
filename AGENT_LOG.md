@@ -10,3 +10,8 @@ Lines: date | agent | branch | done | next
 2026-11-30 00:51 AWST | codex | feat/compression-presets | Phase 1(b) dialog, shared fit-under mode and CLI flag verified with 25 core and 11 shell tests | Local review. Native UI smoke test pending.
 2026-11-30 01:00 AWST | codex | feat/compression-presets | Fit review fixed in a1810db. Core 27 and shell 11 reported passing. Three engine-dependent core checks returned early. | Ready for local review. Native UI smoke test pending.
 2026-11-30 01:03 AWST | Grok Bot (executor) | main | Merged PR #2 (feat/compression-presets) into engahsanali/localpdf main as 914dbda. Core tests 27 passed (was 22); shell 11 passed. gh switched back to tyreoaustralia. | Phase 1 (c) better merge
+2026-11-30 01:06 AWST | Grok Bot (executor) | main | Starting Phase 1 (c) better merge (reorder pages, keep bookmarks and form fields). | Codex implement on feat/better-merge
+2026-11-30 01:20 AWST | codex | feat/better-merge | Phase 1(c) page reorder, bookmarks, AcroForm and CLI verified with 32 core tests, 11 shell tests and a cached TypeScript check | Local branch ready for review. Native UI untested.
+2026-11-30 01:35 AWST | codex | feat/better-merge | Fixed form action targets, escaped legacy bookmark names, and repeated default CLI inputs. Core 34 and shell 11 tests reported passing. | Ready for local review
+2026-11-30 01:46 AWST | codex | feat/better-merge | Scoped copied ResetForm and SubmitForm actions to their source. Core 36 and shell 11 tests passed. | Ready for local review.
+2026-11-30 01:55 AWST | codex | feat/better-merge | Guarded empty and unresolved SubmitForm scopes and cleared document-data flags. Core 40 and shell 11 tests passed. | Ready for local review.

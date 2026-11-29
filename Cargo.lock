@@ -2976,8 +2976,6 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 [[package]]
 name = "qpdf"
 version = "0.3.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0af88e83a01de9a3be6f3873ed87c088104a7c022ba1d9be3c1c2af7723de4b"
 dependencies = [
  "libc",
  "qpdf-sys",

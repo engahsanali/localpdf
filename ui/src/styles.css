@@ -131,6 +131,67 @@ html {
   gap: 9px;
 }
 
+.merge-pages {
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--field);
+}
+
+.merge-pages li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: grab;
+}
+
+.merge-pages li[data-drop-target] {
+  border-color: var(--accent);
+}
+
+.merge-page-file {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.merge-pages .dim {
+  white-space: nowrap;
+}
+
+.merge-pages button {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.merge-pages button[aria-disabled="true"] {
+  color: var(--faint);
+  cursor: default;
+}
+
+.merge-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;
