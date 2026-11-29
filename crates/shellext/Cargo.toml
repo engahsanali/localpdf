@@ -10,12 +10,16 @@ name = "localpdf_shell"
 crate-type = ["cdylib", "rlib"]
 
 [target.'cfg(windows)'.dependencies]
+flate2 = "1"
 windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
+    "Win32_System_Com_Urlmon",
     "Win32_System_LibraryLoader",
     "Win32_System_SystemServices",
+    "Win32_Storage_FileSystem",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
 ] }
