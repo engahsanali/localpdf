@@ -492,27 +492,21 @@ fn rewrite_field_scope(
         .get("/Flags")
         .filter(|value| value.get_type() == QPdfObjectType::Integer)
         .map_or(0, |value| QPdfScalar::from(value).as_i64());
-    if let Some(fields) = fields.as_ref().filter(|_| flags & 1 == 0) {
-        if !names.is_empty() {
-            // An Include and an Exclude action may share the same indirect array.
-            let remapped = out.new_array_from(fields.iter().map(|entry| {
-                if entry.get_type() == QPdfObjectType::String {
-                    let field = entry.as_string();
-                    let (root, suffix) = field.split_at(field.find('.').unwrap_or(field.len()));
-                    if let Some(unique) = names.get(root) {
-                        return out.new_utf8_string(&format!("{unique}{suffix}"));
-                    }
-                }
-                entry
-            }));
-            action.set("/Fields", remapped);
-        }
-        return;
+    const EXCLUDE: i64 = 1;
+    // PDF flag bits are numbered from one: IncludeAnnotations, SubmitPDF, EmbedForm.
+    const DOCUMENT_DATA: i64 = (1 << 7) | (1 << 8) | (1 << 13);
+    let mut cleared_flags = flags & !EXCLUDE;
+    if submit {
+        cleared_flags &= !DOCUMENT_DATA;
+    }
+    if cleared_flags != flags {
+        action.set("/Flags", out.new_integer(cleared_flags));
     }
 
+    let explicit = fields.as_ref().filter(|_| flags & EXCLUDE == 0);
     let mut excluded_names = HashSet::new();
     let mut excluded_ids = HashSet::new();
-    for entry in fields.iter().flat_map(|fields| fields.iter()) {
+    for entry in fields.iter().filter(|_| explicit.is_none()).flat_map(|fields| fields.iter()) {
         if entry.get_type() == QPdfObjectType::String {
             excluded_names.insert(entry.as_string());
         } else if entry.is_indirect() {
@@ -520,6 +514,9 @@ fn rewrite_field_scope(
         }
     }
     let included = out.new_array();
+    let mut field_references = HashMap::new();
+    let mut resolvable_names = HashSet::new();
+    let mut can_submit = false;
     let mut seen = HashSet::new();
     let mut pending: Vec<_> = source_fields
         .iter()
@@ -547,15 +544,25 @@ fn rewrite_field_scope(
                 child.has("/T") || child.has("/Kids") || !name(child, "/Subtype", "/Widget")
             })
             .collect();
+        if explicit.is_some() && field.is_indirect() && !merged.is_empty() {
+            field_references.insert(id(&field), merged.clone());
+        }
         if children.is_empty() {
-            if merged.is_empty() {
-                included.push(&field);
-            } else {
-                included.push(out.new_utf8_string(&merged));
+            if explicit.is_none() {
+                if merged.is_empty() {
+                    included.push(&field);
+                } else {
+                    included.push(out.new_utf8_string(&merged));
+                    can_submit = true;
+                }
+            } else if submit && !merged.is_empty() {
+                // PDFium can resolve a group name to its first terminal field.
+                resolvable_names.extend(merged.match_indices('.').map(|(i, _)| merged[..i].to_owned()));
+                resolvable_names.insert(merged.clone());
             }
         }
         for child in children.into_iter().rev() {
-            let partial = field_name(&child);
+            let partial = field_name(&child).filter(|partial| !partial.is_empty());
             let qualify = |parent: &str| match partial.as_deref() {
                 Some(partial) if !parent.is_empty() => format!("{parent}.{partial}"),
                 Some(partial) => partial.to_owned(),
@@ -564,14 +571,34 @@ fn rewrite_field_scope(
             pending.push((child, qualify(&original), qualify(&merged)));
         }
     }
-    if submit && included.is_empty() {
-        // PDFium treats an empty SubmitForm list as a request to submit the whole form.
+    if let Some(explicit) = explicit {
+        // An Include and an Exclude action may share the same indirect array.
+        for entry in explicit.iter() {
+            let field = if entry.get_type() == QPdfObjectType::String {
+                let field = entry.as_string();
+                if submit && field.is_empty() {
+                    continue;
+                }
+                let (root, suffix) = field.split_at(field.find('.').unwrap_or(field.len()));
+                Some(names.get(root).map(|unique| format!("{unique}{suffix}")).unwrap_or(field))
+            } else if entry.is_indirect() {
+                field_references.get(&id(&entry)).cloned()
+            } else {
+                None
+            };
+            if let Some(field) = field {
+                can_submit |= resolvable_names.contains(&field);
+                included.push(out.new_utf8_string(&field));
+            } else {
+                included.push(entry);
+            }
+        }
+    }
+    if submit && !can_submit {
+        // PDFium falls back to the whole form when no list entry resolves.
         action.set("/F", out.new_string(""));
     }
     action.set("/Fields", included);
-    if flags & 1 != 0 {
-        action.set("/Flags", out.new_integer(flags & !1));
-    }
 }
 
 fn field_name(field: &QPdfDictionary) -> Option<String> {

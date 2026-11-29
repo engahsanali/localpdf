@@ -290,7 +290,8 @@ fn copied_form_actions_target_their_own_renamed_fields() {
         }
         let submit_fields = array(&dict(&dict(&field, "/AA"), "/K"), "/Fields");
         assert_eq!(submit_fields.get(0).unwrap().as_string(), format!("{name}.Child"));
-        assert_reference(&submit_fields.get(1).unwrap(), &field);
+        assert_eq!(submit_fields.len(), 2);
+        assert_eq!(submit_fields.get(1).unwrap().as_string(), name);
         if index == 0 {
             bookmark = dict(&bookmark, "/Next");
         }
@@ -394,6 +395,84 @@ fn copied_submit_exclusions_become_includes_for_its_own_fields() {
     );
     assert!(array(&empty_submit, "/Fields").is_empty());
     assert!(empty_submit.get("/F").unwrap().as_string().is_empty());
+}
+
+#[test]
+fn copied_submit_with_empty_include_disables_submission() {
+    check_copied_submit_include(SubmitInclude::Empty, 0, false);
+}
+
+#[test]
+fn copied_submit_with_only_unnamed_field_references_disables_submission() {
+    check_copied_submit_include(SubmitInclude::UnnamedReference, 0, false);
+}
+
+#[test]
+fn copied_submit_without_a_matching_source_name_disables_submission() {
+    check_copied_submit_include(SubmitInclude::Name("Missing"), 0, false);
+    check_copied_submit_include(SubmitInclude::Name("Other"), 0, false);
+}
+
+#[test]
+fn copied_submit_clears_document_data_flags() {
+    // PDF flag bits are numbered from one.
+    check_copied_submit_include(SubmitInclude::Name("Name"), (1 << 7) | (1 << 8) | (1 << 13), true);
+}
+
+enum SubmitInclude {
+    Empty,
+    UnnamedReference,
+    Name(&'static str),
+}
+
+fn check_copied_submit_include(include: SubmitInclude, document_flags: i64, enabled: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "a.pdf", 90, "Other", "/Helvetica");
+    let b = fixture(dir.path(), "b.pdf", 180, "Name", "/Helvetica");
+    let source = doc::open(&b, None).unwrap();
+    let form = dict(&source.get_root().unwrap(), "/AcroForm");
+    let field = QPdfDictionary::from(array(&form, "/Fields").get(0).unwrap());
+    let fields = source.new_array();
+    match include {
+        SubmitInclude::Empty => {}
+        SubmitInclude::UnnamedReference => {
+            field.remove("/T");
+            fields.push(&field);
+        }
+        SubmitInclude::Name(name) => fields.push(source.new_string(name)),
+    }
+    let url = "https://example.invalid/form";
+    let preserved_flags = 2 | 4;
+    let submit = source.new_dictionary();
+    submit.set("/S", source.new_name("/SubmitForm"));
+    submit.set("/F", source.new_string(url));
+    submit.set("/Flags", source.new_integer(preserved_flags | document_flags));
+    submit.set("/Fields", fields);
+    source
+        .get_page(0)
+        .unwrap()
+        .set("/AA", source.new_dictionary_from([("/O", submit)]));
+    fs::write(&b, source.writer().write_to_memory().unwrap()).unwrap();
+
+    let output = dir.path().join("merged.pdf");
+    doc::merge(&[a, b], &output).unwrap();
+    let merged = doc::open(&output, None).unwrap();
+    let submit = dict(&dict(&merged.get_page(2).unwrap(), "/AA"), "/O");
+    assert_eq!(submit.get("/F").unwrap().as_string(), if enabled { url } else { "" });
+    assert_eq!(QPdfScalar::from(submit.get("/Flags").unwrap()).as_i64(), preserved_flags);
+    let fields = array(&submit, "/Fields");
+    match include {
+        SubmitInclude::Empty => assert!(fields.is_empty()),
+        SubmitInclude::UnnamedReference => {
+            let form = dict(&merged.get_root().unwrap(), "/AcroForm");
+            assert_eq!(fields.len(), 1);
+            assert_reference(&fields.get(0).unwrap(), &array(&form, "/Fields").get(1).unwrap());
+        }
+        SubmitInclude::Name(name) => {
+            assert_eq!(fields.len(), 1);
+            assert_eq!(fields.get(0).unwrap().as_string(), name);
+        }
+    }
 }
 
 #[test]
