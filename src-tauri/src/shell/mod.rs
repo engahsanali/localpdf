@@ -18,7 +18,7 @@ use windows as platform;
 /// The PDF actions offered on the menu: (id, label, CLI action).
 pub const PDF_ACTIONS: &[(&str, &str, &str)] = &[
     ("convert", "Convert…", "convert"),
-    ("compress", "Compress", "compress"),
+    ("compress", "Compress…", "compress"),
     ("merge", "Merge selected files", "merge"),
     ("split", "Split / extract pages…", "split"),
     ("rotate", "Rotate pages…", "rotate"),

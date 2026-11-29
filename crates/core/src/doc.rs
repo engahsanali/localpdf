@@ -246,9 +246,51 @@ pub struct CompressResult {
 }
 
 pub fn compress(source: &Path, level: CompressLevel, target: &Path) -> Result<CompressResult> {
+    compress_with_limit(source, level, None, target)
+}
+
+pub(crate) fn compress_with_limit(
+    source: &Path,
+    level: CompressLevel,
+    max_bytes: Option<u64>,
+    target: &Path,
+) -> Result<CompressResult> {
     let before = std::fs::metadata(source)
         .map_err(|e| LpError::Read { path: source.to_path_buf(), source: e })?
         .len();
+    let meets_savings = |after: u64| {
+        if max_bytes.is_some() {
+            u128::from(after) * 100 <= u128::from(before) * 97
+        } else {
+            after < before.saturating_sub(before / 33)
+        }
+    };
+    let first = if max_bytes.is_some() { CompressLevel::Light } else { level };
+    let mut best = compress_candidate(source, first)?;
+    if let Some(cap) = max_bytes.filter(|&cap| before >= cap) {
+        for level in [CompressLevel::Balanced, CompressLevel::Strong] {
+            let size = best.0.len() as u64;
+            if size < cap && meets_savings(size) {
+                break;
+            }
+            let candidate = compress_candidate(source, level)?;
+            if candidate.0.len() < best.0.len() {
+                best = candidate;
+            }
+        }
+    }
+    let (bytes, images) = best;
+    let after = bytes.len() as u64;
+    // Under 3% saved isn't worth a second copy of the file.
+    if !meets_savings(after) {
+        return Ok(CompressResult { before, after: before, written: false, images_recompressed: images });
+    }
+    naming::write_atomic(target, &bytes)?;
+    Ok(CompressResult { before, after, written: true, images_recompressed: images })
+}
+
+/// Each attempt reads the original so lossy image changes never accumulate.
+fn compress_candidate(source: &Path, level: CompressLevel) -> Result<(Vec<u8>, u32)> {
     let doc = open(source, None)?;
     let mut images = 0;
     if let Some((max_side, quality)) = level.image_params() {
@@ -260,13 +302,7 @@ pub fn compress(source: &Path, level: CompressLevel, target: &Path) -> Result<Co
         .stream_decode_level(StreamDecodeLevel::Generalized)
         .compress_streams(true);
     let bytes = w.write_to_memory().map_err(engine)?;
-    let after = bytes.len() as u64;
-    // Under 3% saved isn't worth a second copy of the file.
-    if after >= before.saturating_sub(before / 33) {
-        return Ok(CompressResult { before, after: before, written: false, images_recompressed: images });
-    }
-    naming::write_atomic(target, &bytes)?;
-    Ok(CompressResult { before, after, written: true, images_recompressed: images })
+    Ok((bytes, images))
 }
 
 /// Re-encode raster images as baseline JPEG. Returns how many were replaced.

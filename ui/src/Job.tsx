@@ -99,12 +99,16 @@ function Footer(props: { primary: string; disabled?: boolean; onPrimary: () => v
 
 type Target = NonNullable<Options["target"]>;
 type Mode = NonNullable<Options["splitMode"]>;
+type Compression = NonNullable<Options["level"]> | "email";
+
+const EMAIL_MAX_BYTES = 10 * 1024 * 1024;
 
 function Dialog({ job, plan }: { job: JobView; plan: Plan }) {
   const action = plan.action;
   const [target, setTarget] = useState<Target>("docx");
   const [dpi, setDpi] = useState("150");
   const [combine, setCombine] = useState("one");
+  const [compression, setCompression] = useState<Compression>("balanced");
   const [mode, setMode] = useState<Mode>("extract");
   const [ranges, setRanges] = useState("");
   const [angle, setAngle] = useState("90");
@@ -158,6 +162,10 @@ function Dialog({ job, plan }: { job: JobView; plan: Plan }) {
     if (action === "split") {
       options.splitMode = mode;
       options.ranges = ranges;
+    }
+    if (action === "compress") {
+      if (compression === "email") options.maxBytes = EMAIL_MAX_BYTES;
+      else options.level = compression;
     }
     if (action === "rotate") {
       options.angle = Number(angle);
@@ -235,6 +243,20 @@ function Dialog({ job, plan }: { job: JobView; plan: Plan }) {
           options={[
             { value: "one", label: "One PDF, in name order" },
             { value: "each", label: "One PDF per image" },
+          ]}
+        />
+      )}
+
+      {action === "compress" && (
+        <Chips<Compression>
+          label="Compression"
+          value={compression}
+          onChange={setCompression}
+          options={[
+            { value: "light", label: "Light — lossless, keeps full image quality" },
+            { value: "balanced", label: "Balanced — good for email" },
+            { value: "strong", label: "Strong — smaller file, lower image quality" },
+            { value: "email", label: "Fit under 10 MB for email" },
           ]}
         />
       )}

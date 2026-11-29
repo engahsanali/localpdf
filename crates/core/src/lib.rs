@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use doc::CompressLevel;
+
+pub const EMAIL_MAX_BYTES: u64 = 10 * 1024 * 1024;
 pub use error::{LpError, Result};
 use kinds::{kind_of, FileKind};
 pub use render::ImageFormat;
@@ -96,6 +98,8 @@ pub struct Options {
     pub angle: Option<i32>,
     pub password: Option<String>,
     pub level: Option<CompressLevel>,
+    /// Fit under this byte count by trying all presets as needed. Overrides `level`.
+    pub max_bytes: Option<u64>,
 }
 
 /// What the dialog needs to know before anything runs.
@@ -265,7 +269,7 @@ pub fn plan(action: Action, paths: &[PathBuf]) -> Result<Plan> {
             }
             pdfs > 0 || (input == "image" && imgs > 1)
         }
-        Action::Compress => false,
+        Action::Compress => true,
         Action::Merge => {
             if files.len() < 2 {
                 return Err(LpError::Invalid("Select two or more PDFs to merge them.".into()));
@@ -372,7 +376,12 @@ fn run_one(
     match action {
         Action::Compress => {
             let target = naming::sibling(src, "compressed", "pdf");
-            let r = doc::compress(src, opts.level.unwrap_or(CompressLevel::Balanced), &target)?;
+            let level = opts.level.unwrap_or(CompressLevel::Balanced);
+            let r = doc::compress_with_limit(src, level, opts.max_bytes, &target)?;
+            if let Some(cap) = opts.max_bytes.filter(|&cap| r.after >= cap) {
+                let limit = if cap == EMAIL_MAX_BYTES { "10 MB".into() } else { format!("{cap} bytes") };
+                report.notes.push(format!("{} is still at or above the {} limit.", f.name, limit));
+            }
             if r.written {
                 report.notes.push(format!("{}: {} → {}", f.name, human_size(r.before), human_size(r.after)));
                 Ok(vec![target])
