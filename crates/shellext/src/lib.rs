@@ -25,7 +25,7 @@ use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::UI::Shell::{
     IEnumExplorerCommand, IEnumExplorerCommand_Impl, IExplorerCommand, IExplorerCommand_Impl, IShellItemArray,
-    SHStrDupW, ECF_DEFAULT, ECF_HASSUBCOMMANDS, ECS_ENABLED, SIGDN_FILESYSPATH,
+    SHStrDupW, ECF_DEFAULT, ECF_HASSUBCOMMANDS, ECS_ENABLED, ECS_HIDDEN, SIGDN_FILESYSPATH,
 };
 
 /// "LocalPDF ▸" on PDFs. Must match the Clsid in the package manifest.
@@ -129,8 +129,14 @@ impl IExplorerCommand_Impl for Command_Impl {
         Ok(GUID::zeroed())
     }
 
-    fn GetState(&self, _items: Ref<IShellItemArray>, _ok_to_be_slow: BOOL) -> Result<u32> {
-        Ok(ECS_ENABLED.0 as u32)
+    fn GetState(&self, items: Ref<IShellItemArray>, ok_to_be_slow: BOOL) -> Result<u32> {
+        let hidden = match (self.action, items.as_ref(), ok_to_be_slow.as_bool()) {
+            (Some("merge"), Some(items), true) => {
+                unsafe { items.GetCount() }.is_ok_and(|count| count < 2)
+            }
+            _ => false,
+        };
+        Ok(if hidden { ECS_HIDDEN.0 } else { ECS_ENABLED.0 } as u32)
     }
 
     fn Invoke(&self, items: Ref<IShellItemArray>, _ctx: Ref<IBindCtx>) -> Result<()> {
