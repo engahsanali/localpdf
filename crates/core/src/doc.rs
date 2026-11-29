@@ -258,11 +258,19 @@ pub(crate) fn compress_with_limit(
     let before = std::fs::metadata(source)
         .map_err(|e| LpError::Read { path: source.to_path_buf(), source: e })?
         .len();
+    let meets_savings = |after: u64| {
+        if max_bytes.is_some() {
+            u128::from(after) * 100 <= u128::from(before) * 97
+        } else {
+            after < before.saturating_sub(before / 33)
+        }
+    };
     let first = if max_bytes.is_some() { CompressLevel::Light } else { level };
     let mut best = compress_candidate(source, first)?;
-    if let Some(cap) = max_bytes {
+    if let Some(cap) = max_bytes.filter(|&cap| before >= cap) {
         for level in [CompressLevel::Balanced, CompressLevel::Strong] {
-            if (best.0.len() as u64) < cap {
+            let size = best.0.len() as u64;
+            if size < cap && meets_savings(size) {
                 break;
             }
             let candidate = compress_candidate(source, level)?;
@@ -274,7 +282,7 @@ pub(crate) fn compress_with_limit(
     let (bytes, images) = best;
     let after = bytes.len() as u64;
     // Under 3% saved isn't worth a second copy of the file.
-    if u128::from(after) * 100 > u128::from(before) * 97 {
+    if !meets_savings(after) {
         return Ok(CompressResult { before, after: before, written: false, images_recompressed: images });
     }
     naming::write_atomic(target, &bytes)?;

@@ -124,8 +124,9 @@ fn compress_shrinks_photos() {
 }
 
 /// Give Light a lossless saving to make, so every preset writes a measurable result.
-fn make_uncompressed_pdf(dir: &Path) -> PathBuf {
-    let path = make_pdf(dir, "scan.pdf", 1);
+fn make_uncompressed_pdf(dir: &Path, image: EmbeddedImage) -> PathBuf {
+    let path = dir.join("scan.pdf");
+    doc::images_to_pdf(&[image], &path).unwrap();
     let doc = doc::open(&path, None).unwrap();
     let mut writer = doc.writer();
     writer.stream_data_mode(StreamDataMode::Uncompress).compress_streams(false);
@@ -148,7 +149,7 @@ fn compressed_copy(source: &Path, opts: Options) -> (PathBuf, Vec<String>) {
 #[test]
 fn compression_presets_and_fit_pick_the_requested_result() {
     let dir = tempfile::tempdir().unwrap();
-    let source = make_uncompressed_pdf(dir.path());
+    let source = make_uncompressed_pdf(dir.path(), photo(1600, 1000));
     let original = fs::read(&source).unwrap();
     let size = |path: &Path| fs::metadata(path).unwrap().len();
     let preset_size = |level| {
@@ -174,6 +175,57 @@ fn compression_presets_and_fit_pick_the_requested_result() {
 }
 
 #[test]
+fn fit_tries_balanced_when_light_saves_too_little() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = make_uncompressed_pdf(dir.path(), photo(1600, 1000));
+    let (light, _) = compressed_copy(&source, Options { level: Some(CompressLevel::Light), ..Default::default() });
+    let mut original = fs::read(&light).unwrap();
+    let light_size = original.len() as u64;
+    // Pad after the cross-reference data so Light can save about 1% by rewriting the PDF.
+    let startxref = original.windows(b"startxref".len()).rposition(|w| w == b"startxref").unwrap();
+    original.splice(startxref..startxref, std::iter::repeat_n(b'\n', original.len() / 100));
+    fs::write(&source, &original).unwrap();
+    let cap = original.len() as u64;
+    assert!(light_size < cap && light_size * 100 > cap * 97);
+
+    let (balanced, _) = compressed_copy(&source, Options { level: Some(CompressLevel::Balanced), ..Default::default() });
+    let balanced_size = fs::metadata(balanced).unwrap().len();
+    assert!(balanced_size * 100 < cap * 97);
+
+    let (path, notes) = compressed_copy(&source, Options { max_bytes: Some(cap), ..Default::default() });
+    assert_eq!(fs::metadata(path).unwrap().len(), balanced_size);
+    assert!(notes.iter().all(|note| !note.contains("still at or above")), "{notes:?}");
+
+    let before = fs::read_dir(dir.path()).unwrap().count();
+    let report = go(Action::Compress, &[source], Options { max_bytes: Some(cap + 1), ..Default::default() });
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(report.outputs.is_empty());
+    assert!(report.notes.iter().any(|note| note.contains("already compact")));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), before);
+}
+
+#[test]
+fn fit_cap_miss_picks_smallest_even_when_light_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    // A solid image compresses better with lossless Flate than either JPEG preset.
+    let source = make_uncompressed_pdf(
+        dir.path(),
+        EmbeddedImage { width: 256, height: 256, channels: 3, data: vec![128; 256 * 256 * 3], is_jpeg: false, rotate: 0 },
+    );
+    let preset_size = |level| {
+        let (path, _) = compressed_copy(&source, Options { level: Some(level), ..Default::default() });
+        fs::metadata(path).unwrap().len()
+    };
+    let light = preset_size(CompressLevel::Light);
+    assert!(light < preset_size(CompressLevel::Balanced));
+    assert!(light < preset_size(CompressLevel::Strong));
+
+    let (path, notes) = compressed_copy(&source, Options { max_bytes: Some(light), ..Default::default() });
+    assert_eq!(fs::metadata(path).unwrap().len(), light);
+    assert!(notes.iter().any(|note| note.contains("still at or above")), "{notes:?}");
+}
+
+#[test]
 fn fit_skips_an_already_compact_file() {
     let dir = tempfile::tempdir().unwrap();
     let source = make_pdf(dir.path(), "scan.pdf", 1);
@@ -194,7 +246,7 @@ fn fit_skips_an_already_compact_file() {
 #[test]
 fn cli_fit_uses_the_email_cap() {
     let dir = tempfile::tempdir().unwrap();
-    let source = make_uncompressed_pdf(dir.path());
+    let source = make_uncompressed_pdf(dir.path(), photo(1600, 1000));
     let (light, _) = compressed_copy(&source, Options { level: Some(CompressLevel::Light), ..Default::default() });
     let cli = || std::process::Command::new(env!("CARGO_BIN_EXE_localpdf-cli"));
     let output = cli().args(["compress", "--fit"]).arg(&source).output().unwrap();
