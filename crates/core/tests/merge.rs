@@ -163,9 +163,16 @@ fn check_merge(custom: bool) {
     let original_b = fs::read(&b).unwrap();
     let plan = plan(Action::Merge, &[b.clone(), a.clone()]).unwrap();
     assert!(plan.needs_input);
-    let opts = Options {
-        merge_order: custom.then(|| vec![page(&b, 2), page(&a, 2), page(&b, 1), page(&a, 1)]),
-        ..Options::default()
+    let opts = if custom {
+        serde_json::from_value(serde_json::json!({
+            "mergeOrder": [
+                {"file": b, "page": 2}, {"file": a, "page": 2},
+                {"file": b, "page": 1}, {"file": a, "page": 1},
+            ],
+        }))
+        .unwrap()
+    } else {
+        Options::default()
     };
     let result = run(&plan, &opts, &mut |_| {});
     assert!(result.failures.is_empty(), "{:?}", result.failures);
@@ -262,4 +269,20 @@ fn cli_keep_order_keeps_argument_order_and_rejects_duplicates() {
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("exactly once"));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn unsupported_xfa_form_is_reported_without_writing_a_partial_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = fixture(dir.path(), "a.pdf", 0, "Name", "/Helvetica");
+    let b = fixture(dir.path(), "b.pdf", 180, "Name", "/Helvetica");
+    let xfa = doc::open(&b, None).unwrap();
+    dict(&xfa.get_root().unwrap(), "/AcroForm").set("/XFA", xfa.new_stream(b"<xfa/>"));
+    fs::write(&b, xfa.writer().write_to_memory().unwrap()).unwrap();
+    let plan = plan(Action::Merge, &[a, b]).unwrap();
+    let result = run(&plan, &Options::default(), &mut |_| {});
+    assert!(result.outputs.is_empty());
+    assert!(result.failures[0].message.contains("Merge failed on b.pdf"));
+    assert!(result.failures[0].message.contains("XFA"));
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
